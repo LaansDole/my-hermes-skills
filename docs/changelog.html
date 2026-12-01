@@ -183,13 +183,23 @@
   <div class="page-head">
     <h1>Changelog</h1>
     <p class="lede">
-      28 entries across 18 skills, newest first, from each skill's <code>CHANGELOG.md</code>.
+      29 entries across 18 skills, newest first, from each skill's <code>CHANGELOG.md</code>.
       Every push that bumps a version is also published as a
       <a href="https://github.com/LaansDole/my-hermes-skills/releases" target="_blank" rel="noopener">GitHub release</a>.
     </p>
   </div>
   <div class="ledger cl">
     <div class="ledger-head" aria-hidden="true"><span>Date</span><span>Skill</span><span>Changes</span></div>
+    <section class="month" aria-labelledby="m-december-2026">
+      <h2 id="m-december-2026">December 2026</h2>
+      <ol class="rows">
+        <li class="cl-row" id="slack-mention-watch-2.10.0">
+          <time class="r-date sc" datetime="2026-12-01">1 Dec</time>
+          <p class="cl-skill"><a href="index.html#entry-slack-mention-watch">slack-mention-watch</a><span class="sc">v2.10.0</span></p>
+          <div class="cl-changes"><p class="cl-kind">Added</p><ul><li>Dashboard: a "dealt with" checkbox on every notification. Done notifications move into a folded "Done (n)" group and stay done across reloads and restarts.</li><li>Dashboard: a "Follow up" panel per notification with a saved note. Flagged notifications are listed first. "Start agent" (when an agent is configured) hands the Slack block and the note to a headless read-only agent session and shows its session id and resume command; "Resume agent" continues that session with a new note.</li><li><code>review_spawn.py --followup</code>: the follow-up hook behind "Start agent" when <code>SLACK_REVIEW_AGENT</code> is set (omp, claude or custom; same guard and read-only rules as a review). Sessions it starts appear in <code>--sessions</code> and the Reviews tab.</li><li><code>SLACK_DASHBOARD_FOLLOWUP_CMD</code> to use your own follow-up command, and <code>SLACK_DASHBOARD_TRIAGE</code> for the path of the triage file (default <code>~/.hermes/scripts/.slack-dashboard-triage.json</code>, mode 600).</li><li><code>dashboard.py --check</code> also prints the triage file and the follow-up agent.</li></ul></div>
+        </li>
+      </ol>
+    </section>
     <section class="month" aria-labelledby="m-november-2026">
       <h2 id="m-november-2026">November 2026</h2>
       <ol class="rows">
