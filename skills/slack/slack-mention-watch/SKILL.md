@@ -1,7 +1,7 @@
 ---
 name: slack-mention-watch
 description: Use when the user asks about Slack pings, mentions or what they missed, wants @mention alerts or a triaged digest while away, or asks to start/stop/open the mention dashboard (local UI server); can opt-in auto-react (:eyes: to questions, :raised_hands: to thanks) and opt-in start a background read-only review agent for PRs it is asked to review.
-version: 2.9.0
+version: 2.10.0
 author: LaansDole
 license: MIT
 metadata:
@@ -393,6 +393,17 @@ ABC-123       omp    <id>     1     2026-11-09 16:02  -        idle    cd ~/code
 
 STATUS is `running` while the recorded pid is alive.
 
+**Follow-up hook.** `python3 scripts/review_spawn.py --followup` is what the dashboard's "Start
+agent" button runs when `SLACK_REVIEW_AGENT` is set (see "Dashboard"). It reads one JSON object
+from stdin (`key`, `block`, `note`, `session`, ...) and prints one JSON line. It starts one
+session of the configured agent on that Slack block with the note as its instruction, under the
+same read-only rules and git/gh guard as a review. If `session` is given and owned by the current
+omp/claude agent, that session is resumed instead; if its pid is still alive the answer is
+`busy <id>` and nothing starts. Custom agents never resume. The run is recorded in the session
+table under the first PR/ticket found in the block, or under `followup:<last 10 chars of the
+key>` when the block names none or that target already has another session, so `--sessions` and
+the Reviews tab list it. No watcher run, no Slack call.
+
 ### Setup interview (ask, don't assume)
 
 Before enabling it, ask the user, one question at a time:
@@ -530,7 +541,8 @@ Agent binaries are looked up on PATH, then in `~/.local/bin`.
 
 `scripts/dashboard.py` serves one local page with everything in one place: the mentions the bot
 was given, every reply the cron agent produced, each run of the job, the review session table,
-and Pause / Resume buttons for the job. Python stdlib only, no external assets.
+Pause / Resume buttons for the job, and a per-notification "dealt with" checkbox and follow-up
+note (with an optional follow-up agent). Python stdlib only, no external assets.
 
 ```bash
 python3 ~/.hermes/skills/slack/slack-mention-watch/scripts/dashboard.py --open
@@ -550,7 +562,7 @@ or `slack_mention_watch_cron.py`, or a name starting with `slack-mention`. `--jo
 
 | Tab | Source | Shows |
 | --- | --- | --- |
-| Notifications | cron sessions in `~/.hermes/state.db` | Mentions the bot received in the last 1 h / 24 h / 7 d / 30 d, deduped by permalink, with their `Reacted:` and `review:` lines. "Fetch live from Slack" runs `watch_mentions.py --recent <hours>` on click only (never on load or refresh) and shows its output. |
+| Notifications | cron sessions in `~/.hermes/state.db` | Mentions the bot received in the last 1 h / 24 h / 7 d / 30 d, deduped by permalink, with their `Reacted:` and `review:` lines, a "dealt with" checkbox and a "Follow up" panel per row. "Fetch live from Slack" runs `watch_mentions.py --recent <hours>` on click only (never on load or refresh) and shows its output. |
 | Bot replies | same sessions | Each run that woke the model: date, model, the reply sent to Slack (or a SILENT badge) and the mentions that run was given. Searchable. |
 | Activity | `~/.hermes/cron/executions.db` | Counts and a table: nothing new (gate suppressed the run), sent, error, missed. |
 | Reviews | `review_spawn.py --sessions` | The review session table. |
@@ -575,12 +587,52 @@ A scheduled resume is any enabled `--no-agent` job whose script under `~/.hermes
 contains the watched job's id, so a helper made by hand shows up too (and is removed by Resume,
 Cancel and a new Pause until).
 
+Triage, per notification (Notifications tab only; Bot replies rows stay read-only):
+
+- **Checkbox** ("Dealt with: <sender>, <time>") -> marks the notification done. Done rows move
+  into a folded "Done (n)" group at the end. A row that stands for the same message sent twice
+  marks every copy.
+- **Follow up** opens a panel under the row with a note field and three buttons. **Save** stores
+  the note and flags the row; flagged rows are listed first under "Follow up". **Clear** removes
+  the flag and keeps the note. **Start agent** (shown only when a follow-up agent is configured)
+  saves the note, then runs the follow-up hook once with the Slack block and the note; the button
+  reads **Resume agent** once a run returned a session. Each run is listed under the panel with
+  its time, result, session id and resume command (with a Copy button).
+- Order of groups: Follow up, Asks you, Everything else, the "(no comment)" fold, Done (n).
+- The 30 s refresh keeps open panels and unsaved note text.
+
+The state lives in one JSON file, `SLACK_DASHBOARD_TRIAGE` (default
+`~/.hermes/scripts/.slack-dashboard-triage.json`, mode 600, written to a temp file and renamed).
+A missing or corrupt file counts as empty. A notification is keyed by its permalink (or a hash of
+channel, sender, time and text when it has none). Notes hold up to 4000 characters, each
+notification keeps its last 20 runs, and done entries untouched for 60 days are dropped on the
+next save. Nothing is sent to Slack: "dealt with" is your own mark, it does not mark anything read.
+
+Follow-up hook, first match wins (process env, then `~/.hermes/.env`):
+
+1. `SLACK_DASHBOARD_FOLLOWUP_CMD`: your own command, split like a shell command line and run
+   without a shell.
+2. `SLACK_REVIEW_AGENT` set: `review_spawn.py --followup` (see "Background review agent").
+3. Neither: no "Start agent" button; the panel says which variables to set.
+
+Hook contract: the dashboard writes one JSON object to the command's stdin, `{key, permalink,
+channel, sender, at, block, note, session}` (`block` = the raw digest block; `session` = the
+session of the newest successful run for this notification, else null), and waits up to 90 s.
+The last non-empty stdout line must be one JSON object: `{"ok": true, "session": <id or null>,
+"resume": <command or null>, "log": <path or null>, "message": "started <id>"}` or `{"ok": false,
+"message": "..."}`. Exit 0 for handled errors. Other output or a non-zero exit is recorded as a
+failed run with the end of stderr/stdout as its message.
+
+API: `POST /api/triage` `{key, done?, note?, followup?}` and `POST /api/followup` `{key, note}`;
+both accept only keys of notifications the bot was given in the last 90 days. `GET /api/mentions`
+items carry `key`, `triage` and `block`; `GET /api/status` carries `followup_agent`.
+
 Every request must carry a loopback `Host` header (DNS-rebinding guard); every POST also needs
 the page's per-process CSRF token and a same-origin `Origin`. There is no login: anyone who can
 open a local port on the machine as you can use the page.
 
-Env: `HERMES_HOME` (default `~/.hermes`) and `HERMES_BIN` (default `hermes` on PATH, else
-`~/.local/bin/hermes`).
+Env: `HERMES_HOME` (default `~/.hermes`), `HERMES_BIN` (default `hermes` on PATH, else
+`~/.local/bin/hermes`), `SLACK_DASHBOARD_TRIAGE` and `SLACK_DASHBOARD_FOLLOWUP_CMD` (above).
 
 ## Write guarantee
 
@@ -618,7 +670,13 @@ Covered by `tests/test_review_spawn.py`.
 `watch_mentions.py --recent`. It opens `state.db` and `executions.db` read-only
 (`file:<path>?mode=ro`) and never edits `jobs.json`. Its writes are `hermes cron
 pause|resume|create|remove` (argv lists, no shell), only for a watched job or that job's
-scheduled-resume helper, and the helper script `~/.hermes/scripts/slack_dashboard_resume_<id>.sh`.
+scheduled-resume helper, the helper script `~/.hermes/scripts/slack_dashboard_resume_<id>.sh`,
+and the triage file (`SLACK_DASHBOARD_TRIAGE`, mode 600, atomic rename, never through a symlink).
+"Start agent" starts one process: the follow-up hook (argv list, no shell, 90 s timeout), only on
+that click, only for a notification the bot was given, and never two at once for the same
+notification. With the bundled hook (`review_spawn.py --followup`) the agent runs under the same
+git/gh guard and read-only rules as a review session; a hook set through
+`SLACK_DASHBOARD_FOLLOWUP_CMD` does whatever that command does.
 Covered by `tests/test_dashboard.py`.
 
 ## Config
@@ -640,6 +698,8 @@ Settings come from the process env, then `~/.hermes/.env` directly.
 | `SLACK_MENTION_JEV_SHADOW` | unset -> off; `1`/`true`/`yes` + `TYPESAFE_API_KEY` = Jev shadow log |
 | `SLACK_MENTION_JEV_LOG` | `~/.hermes/scripts/.slack-mention-jev.jsonl` (chmod 600) |
 | `TYPESAFE_API_KEY` | unset -> Jev shadow off |
+| `SLACK_DASHBOARD_TRIAGE` | `~/.hermes/scripts/.slack-dashboard-triage.json` (chmod 600); dashboard "dealt with" / follow-up state |
+| `SLACK_DASHBOARD_FOLLOWUP_CMD` | unset -> `review_spawn.py --followup` if `SLACK_REVIEW_AGENT` is set, else no "Start agent" |
 
 ## Troubleshooting
 

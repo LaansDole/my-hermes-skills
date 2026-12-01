@@ -178,11 +178,18 @@ goes one small step lighter, because a bigger step falls below 4.5:1.
   ARIA tablist pattern, work from the keyboard, and keep their state in the URL hash. The active
   tab is ink at weight 600 with a 2px ink underline. On mobile, tabs have 10px horizontal padding
   so the focus ring clears the label.
-- **Notifications:** an "Asks you" group comes first, then "Everything else", each newest first
-  under a plain h3 heading with a count. There are no eyebrow labels. Rows use fixed columns:
-  sender (600), source (ink-2), text (serif), and time flush right with an Open link. Identical
-  messages from the same minute collapse into one row with a "sent twice" note (Open 1 / Open 2).
-  "(no comment)" rows fold into one `<details>` line at the end.
+- **Notifications:** groups in this order, each newest first under a plain h3 heading with a
+  count: "Follow up" (only when something is flagged), "Asks you", "Everything else". There are
+  no eyebrow labels. Rows use fixed columns: a native checkbox ("Dealt with", accent colour),
+  sender (600), source (ink-2), text (serif), and time flush right with an Open link and a
+  "Follow up" text button. Identical messages from the same minute collapse into one row with a
+  "sent twice" note (Open 1 / Open 2). "(no comment)" rows fold into one `<details>` line, and
+  dealt-with rows into a second one, "Done (n)", at the end. Done rows drop to ink-2 and are
+  never struck through.
+- **Follow-up panel:** opens inline under the row text, set off by one hairline. A full-width
+  note field, then quiet outline buttons (Save, Start agent or Resume agent, Clear); no filled
+  button here. Agent runs follow as hairline-separated lines: time, a status word in ok/err
+  colour, the message, and the resume command in mono on the band tint with a Copy text button.
 - **Bot replies:** a date and model line, then the reply body rendered from light markdown
   (paragraphs, lists, inline code on the band tint, bold, https links). It is built from DOM nodes
   only, never innerHTML. A leading `[TAG]` is stripped from the text and shown as the Error word

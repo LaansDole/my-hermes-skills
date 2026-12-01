@@ -2,6 +2,23 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:` in SKILL.md and add a matching section; the release workflow publishes it.
 
+## [2.10.0] - 2026-12-01
+
+### Added
+- Dashboard: a "dealt with" checkbox on every notification. Done notifications move into a
+  folded "Done (n)" group and stay done across reloads and restarts.
+- Dashboard: a "Follow up" panel per notification with a saved note. Flagged notifications are
+  listed first. "Start agent" (when an agent is configured) hands the Slack block and the note to
+  a headless read-only agent session and shows its session id and resume command; "Resume agent"
+  continues that session with a new note.
+- `review_spawn.py --followup`: the follow-up hook behind "Start agent" when `SLACK_REVIEW_AGENT`
+  is set (omp, claude or custom; same guard and read-only rules as a review). Sessions it starts
+  appear in `--sessions` and the Reviews tab.
+- `SLACK_DASHBOARD_FOLLOWUP_CMD` to use your own follow-up command, and `SLACK_DASHBOARD_TRIAGE`
+  for the path of the triage file (default `~/.hermes/scripts/.slack-dashboard-triage.json`,
+  mode 600).
+- `dashboard.py --check` also prints the triage file and the follow-up agent.
+
 ## [2.9.0] - 2026-11-25
 
 ### Added
