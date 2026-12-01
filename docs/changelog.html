@@ -183,7 +183,7 @@
   <div class="page-head">
     <h1>Changelog</h1>
     <p class="lede">
-      34 entries across 18 skills, newest first, from each skill's <code>CHANGELOG.md</code>.
+      35 entries across 18 skills, newest first, from each skill's <code>CHANGELOG.md</code>.
       Every push that bumps a version is also published as a
       <a href="https://github.com/LaansDole/my-hermes-skills/releases" target="_blank" rel="noopener">GitHub release</a>.
     </p>
@@ -193,6 +193,11 @@
     <section class="month" aria-labelledby="m-december-2026">
       <h2 id="m-december-2026">December 2026</h2>
       <ol class="rows">
+        <li class="cl-row" id="slack-mention-watch-2.14.0">
+          <time class="r-date sc" datetime="2026-12-01">1 Dec</time>
+          <p class="cl-skill"><a href="index.html#entry-slack-mention-watch">slack-mention-watch</a><span class="sc">v2.14.0</span></p>
+          <div class="cl-changes"><p class="cl-kind">Added</p><ul><li>Dashboard: a colour system. Each role (accent, ask, follow, ok, err, info) is an ink plus a soft tint, in light and dark, all WCAG AA on their grounds (<code>DESIGN.md</code> lists the values). States are tinted chips (Asks you, Error, running, answered, failed, ASK, AGENT, Sent, Missed), sources are pills (<code>#channel</code>, <code>DM</code>, <code>Jira KEY</code>, <code>Linear KEY</code>, <code>PR repo#N</code>, Bot reply), senders get an initials avatar with a stable colour, tab and group counts are pills. A running state has a pulsing dot (still under <code>prefers-reduced-motion</code>). Every colour comes with a word.</li><li>Dashboard: filter bar. Search with a clear button and the "/" shortcut; a time-scope segmented control (Today / 24 h / 7 days / 30 days; Today / 7 days / All on Follow-ups); toggle chips: "Asks you only", "Has follow-up", "Running only", "Agent only" are new. Active filters show as removable chips with "Clear all"; a search with no result names the filters. The bar stays under the tabs while scrolling. On a narrow screen the toggles sit behind "Filters (n)".</li><li><code>/api/replies</code> takes <code>hours</code> (the Bot replies time scope).</li></ul><p class="cl-kind">Changed</p><ul><li>Dashboard: the Window dropdown and the "Today only" checkbox are one time scope per tab. Bot replies now defaults to the last 30 days (was: all runs, paged); "Last hour" is gone.</li><li>Dashboard: filters are remembered per tab (<code>smw-filters</code> version 2; a 2.13.1 value is migrated). "Reset filters" is now "Clear all" and clears the open tab only. The pre-2.13.1 <code>smw-today</code> key is no longer read.</li><li>Dashboard: "Ask" is a teal outline and "Send to agent" a violet filled button; the active tab underline, hover and pressed states use the accent tint.</li><li>Dashboard: the "Showing 7 of 365 runs" line is a tally in the bar ("7 of 365").</li></ul></div>
+        </li>
         <li class="cl-row" id="slack-mention-watch-2.13.1">
           <time class="r-date sc" datetime="2026-12-01">1 Dec</time>
           <p class="cl-skill"><a href="index.html#entry-slack-mention-watch">slack-mention-watch</a><span class="sc">v2.13.1</span></p>

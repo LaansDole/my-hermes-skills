@@ -2,6 +2,33 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:` in SKILL.md and add a matching section; the release workflow publishes it.
 
+## [2.14.0] - 2026-12-01
+
+### Added
+- Dashboard: a colour system. Each role (accent, ask, follow, ok, err, info) is an ink plus a
+  soft tint, in light and dark, all WCAG AA on their grounds (`DESIGN.md` lists the values).
+  States are tinted chips (Asks you, Error, running, answered, failed, ASK, AGENT, Sent, Missed),
+  sources are pills (`#channel`, `DM`, `Jira KEY`, `Linear KEY`, `PR repo#N`, Bot reply), senders
+  get an initials avatar with a stable colour, tab and group counts are pills. A running state
+  has a pulsing dot (still under `prefers-reduced-motion`). Every colour comes with a word.
+- Dashboard: filter bar. Search with a clear button and the "/" shortcut; a time-scope
+  segmented control (Today / 24 h / 7 days / 30 days; Today / 7 days / All on Follow-ups);
+  toggle chips: "Asks you only", "Has follow-up", "Running only", "Agent only" are new. Active
+  filters show as removable chips with "Clear all"; a search with no result names the filters.
+  The bar stays under the tabs while scrolling. On a narrow screen the toggles sit behind
+  "Filters (n)".
+- `/api/replies` takes `hours` (the Bot replies time scope).
+
+### Changed
+- Dashboard: the Window dropdown and the "Today only" checkbox are one time scope per tab.
+  Bot replies now defaults to the last 30 days (was: all runs, paged); "Last hour" is gone.
+- Dashboard: filters are remembered per tab (`smw-filters` version 2; a 2.13.1 value is
+  migrated). "Reset filters" is now "Clear all" and clears the open tab only. The pre-2.13.1
+  `smw-today` key is no longer read.
+- Dashboard: "Ask" is a teal outline and "Send to agent" a violet filled button; the active tab
+  underline, hover and pressed states use the accent tint.
+- Dashboard: the "Showing 7 of 365 runs" line is a tally in the bar ("7 of 365").
+
 ## [2.13.1] - 2026-12-01
 
 ### Changed

@@ -279,8 +279,8 @@ def _runs(job_id, ids, since=0):
     return out
 
 
-def replies(job_id=None, q="", limit=50, offset=0, ids=None):
-    runs = _runs(job_id, ids)
+def replies(job_id=None, q="", limit=50, offset=0, ids=None, hours=None):
+    runs = _runs(job_id, ids, time.time() - float(hours) * 3600 if hours else 0)
     q = (q or "").strip().lower()
     if q:
         runs = [r for r in runs
@@ -1094,9 +1094,11 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/status":
                 return self._send(200, status(ids))
             if url.path == "/api/replies":
+                hours = q.get("hours", [None])[0]
                 return self._send(200, replies(job, q.get("q", [""])[0],
                                                _int(q, "limit", 50, 1, 500),
-                                               _int(q, "offset", 0, 0, 10 ** 9), ids))
+                                               _int(q, "offset", 0, 0, 10 ** 9), ids,
+                                               None if hours is None else _hours(hours)))
             if url.path == "/api/mentions":
                 return self._send(200, mentions(job, _hours(q.get("hours", [None])[0], 24), ids))
             if url.path == "/api/activity":
@@ -1215,16 +1217,23 @@ PAGE = r"""<!doctype html>
 <meta name="color-scheme" content="light dark">
 <title>Slack mention watch</title>
 <style>
-/* Matte e-ink page. Every text/fill pair below is WCAG AA (>= 4.5:1) on paper, band and wash;
-   --edge (control outlines) and --track (pause rule) are >= 3:1 on the band. --fill is the one
-   filled control: dark fill 4.95:1 with its ink (hover 4.59:1), deliberately deep so the button is
-   not the brightest area of the dark page. Re-check the ratios when changing a value. */
+/* Matte e-ink page, inked in colour. The grounds stay warm paper / graphite; colour encodes meaning
+   (state, source, sender) through small tinted chips, pills and avatars, never through large fills.
+   A role is an ink (--x: text, outline) and a soft tint (--x-t: background). Every ink is WCAG AA
+   (>= 4.5:1) on its own tint and on paper, band and wash; --ink is >= 4.5:1 on every tint and
+   --ink-2 on --mute-t. --edge (control outlines) and --track (pause rule) are >= 3:1 on the band.
+   The filled controls (--fill, --follow-fill) are deliberately deep in dark mode so a button is
+   never the brightest area of the page. DESIGN.md lists the computed ratios: re-check them when
+   changing a value. */
 :root {
   color-scheme: light dark;
   --paper: #e9e6df; --band: #e1ddd4; --wash: #dcd7cc; --rule: #cdc8bd; --edge: #7d786d;
   --ink: #2e2c29; --ink-2: #5b574f; --accent: #3d5a80; --accent-hi: #334c6d; --on-accent: #f3f1ec;
   --fill: var(--accent); --fill-hi: var(--accent-hi); --on-fill: var(--on-accent); --track: #817b6f;
-  --hold: #6f510f; --ok: #3f6247; --err: #8c3b2f;
+  --ask: #6f510f; --follow: #60437e; --ok: #3f6247; --err: #8c3b2f; --info: #1e6066;
+  --accent-t: #c5d9f3; --ask-t: #e8d4b9; --follow-t: #ddd0ee; --ok-t: #c4dfc9; --err-t: #f1cec5;
+  --info-t: #b8e0e2; --mute-t: #d5d1c9;
+  --follow-fill: var(--follow); --follow-fill-hi: #543772;
   --pad: 48px;
   --ui: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
   --read: Charter, "Iowan Old Style", Georgia, serif;
@@ -1235,12 +1244,16 @@ PAGE = r"""<!doctype html>
     --paper: #2b2a27; --band: #33322e; --wash: #3a3833; --rule: #47453f; --edge: #8a8579;
     --ink: #d9d4c9; --ink-2: #ada79b; --accent: #8fa9c9; --accent-hi: #a3b9d4; --on-accent: #23221f;
     --fill: #3e5878; --fill-hi: #425d7e; --on-fill: var(--ink); --track: #807c72;
-    --hold: #d0a85a; --ok: #8db592; --err: #dc9585;
+    --ask: #d0a85a; --follow: #cab0ea; --ok: #8db592; --err: #dc9585; --info: #77cfd3;
+    --accent-t: #2b3a4e; --ask-t: #463621; --follow-t: #3e344a; --ok-t: #2a3f2e; --err-t: #4c322b;
+    --info-t: #1d4041; --mute-t: #3d3b36;
+    --follow-fill: #5d4678; --follow-fill-hi: #634b7e;
   }
 }
 @media (width <= 640px) { :root { --pad: 16px; } }
 * { box-sizing: border-box; }
-html { scrollbar-color: var(--edge) var(--paper); }
+/* scroll-padding: a row scrolled to (keyboard focus, a jump) clears the sticky filter bar */
+html { scrollbar-color: var(--edge) var(--paper); scroll-padding-top: 128px; }
 /* overflow-wrap is inherited: no long name, model or command can widen the page past the viewport */
 body { margin: 0; padding: 0 0 96px; background: var(--paper); color: var(--ink);
        font: 0.9375rem/1.55 var(--ui); caret-color: var(--accent); accent-color: var(--accent);
@@ -1256,25 +1269,61 @@ h1, h2, h3, p { margin: 0; }
 .small { font-size: 0.8125rem; }
 .mono { font-family: var(--mono); font-size: 0.8125rem; }
 .caps, th { font-size: 0.75rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
-/* --dim is set inside a done row or run only: there every marker and link recedes with the text */
-.hold { color: var(--dim, var(--hold)); } .ok { color: var(--dim, var(--ok)); }
+/* --dim / --dim-t are set inside a done row or run only: there every marker, link, chip, pill and
+   avatar recedes to the secondary ink on the grey tint, so open work stands out */
+.hold { color: var(--dim, var(--ask)); } .ok { color: var(--dim, var(--ok)); }
 .err { color: var(--dim, var(--err)); }
+/* tones: a tint and its ink. Chips (status words), pills (sources), avatars (senders), counts and
+   toggle chips take one; without a tone they are the grey tint with the secondary ink */
+.t-accent { --t: var(--accent-t); --i: var(--accent); } .t-ask { --t: var(--ask-t); --i: var(--ask); }
+.t-follow { --t: var(--follow-t); --i: var(--follow); } .t-ok { --t: var(--ok-t); --i: var(--ok); }
+.t-err { --t: var(--err-t); --i: var(--err); } .t-info { --t: var(--info-t); --i: var(--info); }
+.chip, .pill, .av, .count { background: var(--dim-t, var(--t, var(--mute-t)));
+                            color: var(--dim, var(--i, var(--ink-2))); }
+.chip, .pill, .count { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 0.75rem;
+                       font-weight: 600; line-height: 1.5; white-space: nowrap; }
+.chip { display: inline-flex; align-items: center; gap: 5px; letter-spacing: 0.04em;
+        text-transform: uppercase; }
+.pill { min-width: 0; overflow: hidden; text-overflow: ellipsis; }  /* a long channel name is cut */
+.count { min-width: 1.75em; margin-left: 2px; text-align: center; }
+.count:empty { display: none; }
+.av { display: inline-grid; flex: none; place-items: center; width: 24px; height: 24px;
+      border-radius: 50%; font-size: 0.6875rem; font-weight: 600; line-height: 1; vertical-align: middle; }
+summary .av { margin: 0 4px 0 6px; }
+/* a drawn dot before a state: 6px in a chip, 10px in the header sentence; .live pulses */
+.live::before, .state::before { content: ""; display: inline-block; flex: none; width: 6px; height: 6px;
+                                border-radius: 50%; background: currentColor; }
+.state::before { width: 10px; height: 10px; margin-right: 10px; }
+.live::before { animation: pulse 1.6s ease-in-out infinite; }
+svg.ic { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5;
+         stroke-linecap: round; stroke-linejoin: round; }
 a { color: var(--accent); text-decoration: none; text-underline-offset: 3px; }
 a:hover, a:focus-visible { text-decoration: underline; }
 
-button, input, select, textarea { font: inherit; color: var(--ink); }
-button, select, input[type=datetime-local], input[type=search] {
+button, input, textarea { font: inherit; color: var(--ink); }
+button, input[type=datetime-local], input[type=search] {
   min-height: 36px; padding: 6px 14px; background: var(--paper); border: 1px solid var(--edge);
-  border-radius: 6px; transition: background-color 150ms ease-out, border-color 150ms ease-out; }
+  border-radius: 6px; transition: background-color 150ms ease-out, border-color 150ms ease-out,
+                                  color 150ms ease-out, box-shadow 150ms ease-out; }
 button { cursor: pointer; }
-button:hover:not(:disabled), select:hover, input:hover { background: var(--wash); }
-button:active:not(:disabled) { background: var(--rule); }
+/* hover and press take the tint of the control's role: accent unless the control says otherwise */
+button:hover:not(:disabled), button:active:not(:disabled) { background: var(--accent-t);
+                                                            border-color: var(--accent); }
+input:hover { background: var(--wash); }
 button:disabled { opacity: 0.55; cursor: progress; }
 button.primary { background: var(--fill); border-color: var(--fill); color: var(--on-fill);
                  font-weight: 600; }
 button.primary:hover:not(:disabled), button.primary:active:not(:disabled) {
   background: var(--fill-hi); border-color: var(--fill-hi); }
-button.outline { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+/* the follow-up panel: "Ask" is an outline on the info tint; "Send to agent" starts an agent
+   session, so it is the violet fill and the panel's one filled control */
+button.outline, button.outline:hover:not(:disabled), button.outline:active:not(:disabled) {
+  background: var(--info-t); border-color: var(--info); color: var(--info); font-weight: 600; }
+button.outline:hover:not(:disabled), button.outline:active:not(:disabled) {
+  box-shadow: inset 0 0 0 1px var(--info); }
+button.agent { background: var(--follow-fill); border-color: var(--follow-fill); }
+button.agent:hover:not(:disabled), button.agent:active:not(:disabled) {
+  background: var(--follow-fill-hi); border-color: var(--follow-fill-hi); }
 input::placeholder { color: var(--ink-2); opacity: 1; }
 input[type=checkbox] { width: 16px; height: 16px; margin: 0; }
 textarea { display: block; width: 100%; min-height: 5.5em; padding: 8px 12px; background: var(--paper);
@@ -1285,7 +1334,7 @@ button.link:hover:not(:disabled), button.link:active:not(:disabled) {
   background: none; text-decoration: underline; text-underline-offset: 3px; }
 label { display: inline-flex; align-items: center; gap: 8px; }
 @media (width <= 640px) {
-  button, select, input[type=datetime-local], input[type=search] { min-height: 44px; }
+  button, input[type=datetime-local], input[type=search] { min-height: 44px; }
 }
 
 /* header band: one block per watched job */
@@ -1301,10 +1350,10 @@ h2 span { font-weight: 400; color: var(--ink-2); }
 .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 10px; }
 /* the track is its own tone (>= 3:1 on the band); a 2x9px tick marks "now", so 0% and 100% read */
 .progress { height: 3px; margin: 22px calc(-1 * var(--pad)) 0; background: var(--track); }
-.progress i { position: relative; display: block; height: 100%; min-width: 2px; background: var(--hold);
+.progress i { position: relative; display: block; height: 100%; min-width: 2px; background: var(--ask);
               transition: width 200ms ease-out; }
 .progress i::after { content: ""; position: absolute; right: 0; top: -3px; width: 2px; height: 9px;
-                     background: var(--hold); }
+                     background: var(--ask); }
 .progress-l { display: grid; grid-template-columns: 1fr auto 1fr; gap: 0 16px; padding: 6px 0 12px;
               color: var(--ink-2); font-size: 0.8125rem; }
 .progress-l span:last-child { text-align: right; }
@@ -1331,28 +1380,67 @@ h2 span { font-weight: 400; color: var(--ink-2); }
              color: var(--ink-2); transition: color 150ms ease-out, box-shadow 150ms ease-out; }
 [role=tab]:hover:not(:disabled), [role=tab]:active:not(:disabled) { background: none; color: var(--ink); }
 [role=tab][aria-selected=true] { color: var(--ink); font-weight: 600;
-                                 box-shadow: inset 0 -2px 0 var(--ink); }
-.count { font-weight: 400; color: var(--ink-2); }
+                                 box-shadow: inset 0 -2px 0 var(--accent); }
 
-/* filter bar: one flat band under the tabs, the same on every tab. Groups in a fixed order
-   (search, scope, state toggles) with a rule between them, the tab's action flush right; the
-   result line under it says what is shown and what is applied. */
-.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 0; padding: 8px var(--pad);
-       background: var(--band); border-bottom: 1px solid var(--rule); }
-.fg { display: flex; flex-wrap: wrap; align-items: center; gap: 0 20px; }
-.fg + .fg { margin-left: 20px; padding-left: 20px; border-left: 1px solid var(--rule); }
-.fg.grow, .fg.grow input { flex: 1 1 280px; }
-.bar label, .bar select, .bar input[type=search], .bar > button { min-height: 36px; }
-.bar > button { margin-left: auto; }
-.result { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 16px; margin: 0;
-          padding: 8px var(--pad); color: var(--ink-2); font-size: 0.8125rem; }
+/* filter bar: sticky under the tabs on the band tint. Search, the time scope as a segmented
+   control, boolean filters as toggle chips, then the result count and the tab's action flush
+   right; under them, only when something is on, the active filters as removable chips. */
+.filters { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center;
+           gap: 8px 12px; padding: 8px var(--pad); background: var(--band);
+           border-bottom: 1px solid var(--rule); }
+.search { position: relative; flex: 0 1 340px; min-width: 0; }
+.search > svg { position: absolute; left: 11px; top: 50%; translate: 0 -50%; color: var(--ink-2);
+                pointer-events: none; }
+.search input { width: 100%; padding-inline: 34px 38px; }
+.search input::-webkit-search-cancel-button { display: none; }
+.search .clear { position: absolute; right: 0; top: 50%; translate: 0 -50%; display: grid;
+                 place-items: center; width: 36px; min-height: 36px; padding: 0; background: none;
+                 border: 0; color: var(--ink-2); }
+.search .clear:hover:not(:disabled) { background: none; color: var(--ink); }
+.seg { display: inline-flex; min-width: 0; padding: 2px; background: var(--paper);
+       border: 1px solid var(--edge); border-radius: 6px; overflow-x: auto; scrollbar-width: none; }
+.seg button { flex: none; min-height: 30px; padding: 3px 12px; background: none; border: 0;
+              border-radius: 4px; color: var(--ink-2); white-space: nowrap; }
+.seg button:focus-visible { outline-offset: -2px; }
+.seg button:hover:not(:disabled) { background: var(--wash); color: var(--ink); }
+.seg button[aria-checked=true], .seg button[aria-checked=true]:hover:not(:disabled) {
+  background: var(--accent-t); color: var(--accent); }
+.toggles { display: flex; flex-wrap: wrap; gap: 8px; }
+.tog, .more { display: inline-flex; align-items: center; gap: 6px; min-height: 36px;
+              border-radius: 999px; white-space: nowrap; }
+.tog svg { display: none; }
+.tog[aria-pressed=true] svg { display: block; }  /* the check mark is drawn, not a glyph */
+.tog[aria-pressed=true], .tog:hover:not(:disabled), .tog:active:not(:disabled) {
+  background: var(--t); border-color: var(--i); }
+.tog[aria-pressed=true] { color: var(--i); }
+.more { display: none; }
+.tally { margin-left: auto; color: var(--ink-2); font-size: 0.8125rem; white-space: nowrap; }
+.active { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+          min-width: 0; color: var(--ink-2); font-size: 0.8125rem; }
+.xchip { display: inline-flex; align-items: center; gap: 4px; min-width: 0; min-height: 28px;
+         padding: 2px 6px 2px 10px; background: var(--accent-t); border-color: var(--accent-t);
+         border-radius: 999px; color: var(--accent); font-size: 0.8125rem; font-weight: 600;
+         text-align: left; }
+.xchip svg { width: 14px; height: 14px; }
+.older { margin-left: auto; }
 .note { padding: 20px var(--pad); color: var(--ink-2); }
 .note.err { color: var(--err); font-weight: 600; }
-@media (width <= 640px) {  /* one row per group */
-  .fg { flex: 1 1 100%; }
-  .fg + .fg { margin-left: 0; padding: 6px 0 0; border-left: 0; border-top: 1px solid var(--rule); }
-  .bar label { min-height: 44px; }
-  .bar > button { margin-left: 0; }
+.note button { margin-left: 8px; }
+@media (width <= 640px) {  /* rows: search; scope; "Filters (n)" (opens the toggle chips) and the tally */
+  .filters { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  .search, .seg, .toggles, .act { grid-column: 1 / -1; }
+  .seg button { flex: 1 0 auto; min-height: 36px; }
+  .more { display: inline-flex; justify-self: start; }
+  .more ~ .toggles, .more ~ .act, .more ~ .active { order: 1; grid-column: 1 / -1; }
+  .more ~ .tally { order: 0; }
+  .more ~ .toggles, .more ~ .act { display: none; }
+  .filters.open .toggles { display: flex; }
+  .filters.open .act { display: block; }
+  .active { order: 1; grid-column: 1; }
+  .tally { order: 2; grid-column: 2; align-self: center; }
+  .xchip { min-height: 36px; }
+  .active button.link { padding-block: 8px; }
+  .older { margin-left: 0; }
 }
 
 /* Divider hierarchy, strongest first: a group heading (edge rule, more space above than below),
@@ -1360,9 +1448,9 @@ h2 span { font-weight: 400; color: var(--ink-2); }
    hairlines inside an item, which sit in tight spacing so the item reads as one unit.
    notifications: fixed columns, one size. --fg is the text colour of a row or run: a done one
    recedes to ink-2 as a whole (never struck through), a row inside a run sets its own. */
-.row, .run { --fg: var(--ink); --dim: initial; }
-.row.done, .run.done { --fg: var(--ink-2); --dim: var(--ink-2); }
-.row { display: grid; grid-template-columns: 24px 160px 240px minmax(0, 1fr) 264px; gap: 4px 24px;
+.row, .run { --fg: var(--ink); --dim: initial; --dim-t: initial; }
+.row.done, .run.done { --fg: var(--ink-2); --dim: var(--ink-2); --dim-t: var(--mute-t); }
+.row { display: grid; grid-template-columns: 24px 184px 240px minmax(0, 1fr) 264px; gap: 4px 24px;
        padding: 20px var(--pad); border-bottom: 1px solid var(--rule);
        transition: background-color 150ms ease-out; }
 .row:hover, .row:focus-within { background: var(--wash); }
@@ -1373,8 +1461,10 @@ h2 span { font-weight: 400; color: var(--ink-2); }
 .fold[open] > summary { border-bottom: 1px solid var(--rule); }
 .fold .row:last-child { border-bottom: 0; }
 .tick { align-self: start; padding: 4px 4px 4px 0; cursor: pointer; }
-.who { font-weight: 600; color: var(--fg); overflow-wrap: anywhere; }
-.src { color: var(--ink-2); overflow-wrap: anywhere; }
+.who { display: flex; gap: 8px; font-weight: 600; color: var(--fg); overflow-wrap: anywhere; }
+.who > span:last-child { min-width: 0; }
+.src { display: flex; flex-wrap: wrap; align-content: start; align-items: start; gap: 4px 6px;
+       min-width: 0; }
 .txt, .reply { font-family: var(--read); font-size: 1rem; line-height: 1.5; color: var(--fg);
                white-space: pre-wrap; overflow-wrap: anywhere; }
 .txt > *, .reply > * { margin: 0; }
@@ -1385,7 +1475,9 @@ h2 span { font-weight: 400; color: var(--ink-2); }
 .txt pre { margin-inline: 0; margin-bottom: 0; padding: 8px 12px; }
 /* long mention text: four lines, then "Show more" */
 .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
-.ask { color: var(--dim, var(--accent)); }
+.flag { margin-bottom: 6px; line-height: 1; }
+/* a small line of mixed parts (time, chips, an avatar, a link, a pill) */
+.line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .extra { margin-top: 4px; color: var(--ink-2); font-size: 0.8125rem; overflow-wrap: anywhere; }
 /* time and actions on one line, flush right: "14:19 · Open · Follow up" */
 .at { text-align: right; color: var(--ink-2); }
@@ -1400,7 +1492,7 @@ h2 span { font-weight: 400; color: var(--ink-2); }
 code.cmd { padding: 1px 4px; border-radius: 3px; background: var(--band); font: 0.8125rem var(--mono); }
 /* where a follow-up's source link lands: outlined for a moment (static, so reduced motion keeps it) */
 .jump { outline: 2px solid var(--accent); outline-offset: -2px; }
-@media (width <= 1000px) { .row { grid-template-columns: 24px 110px 130px minmax(0, 1fr) 190px; } }
+@media (width <= 1000px) { .row { grid-template-columns: 24px 130px 130px minmax(0, 1fr) 190px; } }
 @media (width <= 640px) {  /* stacked record: sender and time, source and actions, then the text */
   .row { grid-template-columns: 24px minmax(0, 1fr) auto; gap: 2px 12px; }
   .row .tick { grid-area: 1 / 1; }
@@ -1467,9 +1559,10 @@ tbody tr:hover { background: var(--wash); }
 .skel i:nth-of-type(1) { width: 38%; } .skel i:nth-of-type(2) { width: 72%; }
 .skel i:nth-of-type(3) { width: 55%; margin-bottom: 0; }
 @keyframes wait { from { opacity: 1; } to { opacity: 0.45; } }
+@keyframes pulse { 50% { opacity: 0.3; } }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, .progress i { transition: none !important; }
-  .skel i { animation: none; }
+  .skel i, .live::before { animation: none; }
 }
 [hidden] { display: none !important; }
 </style>
@@ -1493,52 +1586,23 @@ tbody tr:hover { background: var(--wash); }
 </div>
 
 <section role="tabpanel" id="panel-notifications" aria-labelledby="tab-notifications" tabindex="0">
-  <div class="bar" role="group" aria-label="Filters">
-    <div class="fg">
-      <label>Window
-        <select id="win">
-          <option value="1">Last hour</option><option value="24">Last 24 hours</option>
-          <option value="168" selected>Last 7 days</option><option value="720">Last 30 days</option>
-        </select>
-      </label>
-      <label><input type="checkbox" class="today"> Today only</label>
-    </div>
-    <button type="button" id="live">Fetch live from Slack</button>
-  </div>
-  <p class="result num"><span id="res-notifications" aria-live="polite"></span><button type="button" class="link reset" hidden>Reset filters</button></p>
+  <div class="filters" id="filters-notifications" role="group" aria-label="Filters"></div>
   <pre id="live-out" hidden></pre>
   <div id="mentions"><div class="skel" role="status"><span class="vh">Loading mentions…</span><i></i><i></i><i></i></div></div>
 </section>
 
 <section role="tabpanel" id="panel-replies" aria-labelledby="tab-replies" tabindex="0" hidden>
-  <div class="bar" role="group" aria-label="Filters">
-    <div class="fg grow">
-      <input type="search" id="q" placeholder="Search replies and mentions" aria-label="Search replies and mentions">
-    </div>
-    <div class="fg"><label><input type="checkbox" class="today"> Today only</label></div>
-    <div class="fg">
-      <label><input type="checkbox" id="silent"> Show silent runs</label>
-      <label><input type="checkbox" id="hidedone"> Hide done</label>
-    </div>
-  </div>
-  <p class="result num"><span id="res-replies" aria-live="polite"></span><button type="button" class="link reset" hidden>Reset filters</button></p>
+  <div class="filters" id="filters-replies" role="group" aria-label="Filters"></div>
   <div id="replies"><div class="skel" role="status"><span class="vh">Loading replies…</span><i></i><i></i><i></i></div></div>
 </section>
 
 <section role="tabpanel" id="panel-followups" aria-labelledby="tab-followups" tabindex="0" hidden>
-  <div class="bar" role="group" aria-label="Filters">
-    <div class="fg"><label><input type="checkbox" class="today"> Today only</label></div>
-    <div class="fg"><label><input type="checkbox" id="hidedone-f"> Hide done</label></div>
-  </div>
-  <p class="result num"><span id="res-followups" aria-live="polite"></span><button type="button" class="link reset" hidden>Reset filters</button></p>
+  <div class="filters" id="filters-followups" role="group" aria-label="Filters"></div>
   <div id="followups"><div class="skel" role="status"><span class="vh">Loading follow-ups…</span><i></i><i></i><i></i></div></div>
 </section>
 
 <section role="tabpanel" id="panel-activity" aria-labelledby="tab-activity" tabindex="0" hidden>
-  <div class="bar" role="group" aria-label="Filters">
-    <div class="fg"><label><input type="checkbox" id="erronly"> Errors only</label></div>
-  </div>
-  <p class="result num"><span id="res-activity" aria-live="polite"></span><button type="button" class="link reset" hidden>Reset filters</button></p>
+  <div class="filters" id="filters-activity" role="group" aria-label="Filters"></div>
   <dl class="counts num" id="counts"></dl>
   <div id="activity"><div class="skel" role="status"><span class="vh">Loading activity…</span><i></i><i></i><i></i></div></div>
 </section>
@@ -1554,15 +1618,14 @@ const $ = id => document.getElementById(id);
 const csrf = document.querySelector('meta[name=csrf]').content;
 const TABS = ['notifications', 'replies', 'followups', 'activity', 'reviews'];
 const OUTCOME = {nothing_new: 'Nothing new', sent: 'Sent', error: 'Error', missed: 'Missed'};
-const TONE = {sent: 'ok', error: 'err', missed: 'hold', nothing_new: 'quiet'};
+const TONE = {sent: 't-ok', error: 't-err', missed: 't-ask', nothing_new: 't-mute'};
 const DAY = new Intl.DateTimeFormat('en-GB', {weekday: 'short', day: 'numeric', month: 'short'});
 const HM = new Intl.DateTimeFormat('en-GB', {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
 const openRuns = new Set();
 const shown = {};
 let tab = 'notifications', replyLimit = 50;
-// Every filter is kept across reloads in localStorage "smw-filters" (see the end of the script).
-// "Today only" is one switch for Notifications, Bot replies and Follow-ups.
-let todayOnly = false;
+// The filters of every tab (F) are kept across reloads in localStorage "smw-filters": see the
+// filter bar near the end of the script.
 const midnight = () => new Date().setHours(0, 0, 0, 0);  // the browser's local day
 const isToday = v => (v instanceof Date ? +v : Date.parse(v)) >= midnight();
 // Triage state that must survive a repaint and the 30 s refresh: open follow-up panels and mention
@@ -1581,6 +1644,53 @@ function el(tag, attrs, ...kids) {
   }
   e.append(...kids.filter(k => k !== null && k !== undefined && k !== ''));
   return e;
+}
+// Icons are authored SVG paths on a 16px grid, drawn with a 1.5px stroke in the text colour.
+const ICONS = {search: 'M7 12.5a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11ZM11 11l3.5 3.5',
+  x: 'M4 4l8 8M12 4l-8 8', check: 'M3 8.5l3.2 3L13 4.5'};
+function icon(name) {
+  const NS = 'http://www.w3.org/2000/svg', s = document.createElementNS(NS, 'svg'),
+    p = document.createElementNS(NS, 'path');
+  for (const [k, v] of [['class', 'ic'], ['viewBox', '0 0 16 16'], ['aria-hidden', 'true'], ['focusable', 'false']]) {
+    s.setAttribute(k, v);
+  }
+  p.setAttribute('d', ICONS[name]);
+  s.append(p);
+  return s;
+}
+// A status word as a tinted chip (live: with the pulsing dot) and a source as a tinted pill. The
+// word or the prefix carries the meaning; the colour only repeats it.
+const chip = (tone, text, live) => el('span', {class: 'chip ' + tone + (live ? ' live' : '')}, text);
+const pill = (tone, text) => el('span', {class: 'pill ' + tone, title: text}, text);
+// A sender's initials on one of six tints, picked by a hash of the normalised name: the same
+// person has the same colour everywhere. Decorative: the name is always beside it as text.
+const TONES = ['t-accent', 't-ask', 't-follow', 't-ok', 't-err', 't-info'];
+function avatar(name) {
+  const norm = String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  let h = 0;
+  for (const ch of norm) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  const words = norm.split(/[^\p{L}\p{N}]+/u).filter(Boolean), first = w => [...w][0];
+  const initials = words.length ? first(words[0]) + (words.length > 1 ? first(words[words.length - 1]) : '') : '?';
+  return el('span', {class: 'av ' + TONES[h % TONES.length], 'aria-hidden': 'true'}, initials.toUpperCase());
+}
+// Where a mention came from: a Slack channel ("#name") or a DM.
+const chanPill = ch => ch === 'DM' ? pill('t-info', 'DM') : pill('t-accent', ch || '(no source)');
+// What a mention refers to: GitHub pull requests ("PR repo#12") and ticket keys ("Jira OPS-12";
+// "Linear ENG-12" when the sender or a linear.app link says so), at most three.
+// ponytail: wording heuristics on the text; a real type needs the digest script to name it.
+const NOT_KEY = /^(UTF|SHA|ISO|RFC|CVE|GPT|COVID|HTTP|TLS|AES|RSA|MD|ES|UTC|GMT|WCAG|ISBN|PEP)-/;
+function refPills(m) {
+  const text = (m.text || '') + ' ' + (m.review || ''), out = new Map();
+  const add = (tone, label) => { if (out.size < 3 && !out.has(label)) out.set(label, pill(tone, label)); };
+  // bounded repeats: a long token without "/" must not make the scan quadratic
+  for (const x of text.matchAll(/github\.com\/[\w.-]{1,100}\/([\w.-]{1,100})\/pull\/(\d{1,9})|[\w.-]{1,100}\/([\w.-]{1,100})#(\d{1,9})/g)) {
+    add('t-mute', 'PR ' + (x[1] || x[3]) + '#' + (x[2] || x[4]));
+  }
+  const linear = /^linear\b/i.test(m.sender || '') || /linear\.app\//.test(text);
+  for (const x of text.matchAll(/\b[A-Z][A-Z0-9]{1,9}-\d+\b/g)) {
+    if (!NOT_KEY.test(x[0])) add(linear ? 't-follow' : 't-ok', (linear ? 'Linear ' : 'Jira ') + x[0]);
+  }
+  return [...out.values()];
 }
 // "Wed 25 Nov, 08:00" (the year only when it is not this year)
 function when(v, timeOnlyToday) {
@@ -1634,7 +1744,11 @@ function fail(id, what, e) {
     'Could not load ' + what + ': ' + e.message));
 }
 const empty = text => el('p', {class: 'note'}, text);
-const count = (name, n) => { $('count-' + name).textContent = Number(n || 0).toLocaleString(); };
+// A tab's count pill; tone: the tint it takes when it has something to say (asks, open follow-ups).
+function count(name, n, tone) {
+  $('count-' + name).textContent = Number(n || 0).toLocaleString();
+  $('count-' + name).className = 'count num ' + (tone || '');
+}
 
 // --- header band: state sentence, controls, pause-progress rule
 function left(ms) {
@@ -1657,9 +1771,9 @@ function jobRow(j) {
   const paused = !j.enabled || j.state === 'paused';
   const resume = j.scheduled_resume;
   const sentence = paused
-    ? el('p', {class: 'sentence'}, el('span', {class: 'hold'}, 'Paused'),
+    ? el('p', {class: 'sentence'}, el('span', {class: 'hold state'}, 'Paused'),
         resume ? ' until ' + when(resume.run_at) : null)
-    : el('p', {class: 'sentence'}, el('span', {class: 'ok'}, 'Running'),
+    : el('p', {class: 'sentence'}, el('span', {class: 'ok state live'}, 'Running'),
         j.next_run_at ? ' \u00b7 next check ' + when(j.next_run_at, true) : null);  // never while paused
   const from = Date.parse(j.paused_at), to = resume ? Date.parse(resume.run_at) : NaN;
   const bar = paused && to > from;
@@ -1819,9 +1933,9 @@ function resumeLine(cmd) {
   });
   return el('p', {class: 'extra'}, code, ' ', copy);
 }
-const STATUS = {running: 'quiet', answered: 'ok', started: 'ok', failed: 'err'};
+const STATUS = {running: 't-ok', answered: 't-ok', started: 't-ok', failed: 't-err'};
 const statusOf = f => f.running ? 'running' : String(f.status || '');
-const statusWord = f => el('span', {class: 'caps ' + (STATUS[statusOf(f)] || 'quiet')}, statusOf(f));
+const statusWord = f => chip(STATUS[statusOf(f)] || 't-mute', statusOf(f), statusOf(f) === 'running');
 // Switch to the tab that holds a triage key, scroll to its row and outline it for a moment.
 async function jumpTo(key) {
   const [name, id] = key.startsWith('f:') ? ['followups', 'fup-' + key.slice(2)]
@@ -1863,7 +1977,7 @@ function panel(id, keys) {
     b.addEventListener('click', () => send(key, mode));
     return b;
   };
-  const ask = btn('Ask', 'fq', 'outline', 'ask'), go = btn('Send to agent', 'fa', 'primary', 'agent');
+  const ask = btn('Ask', 'fq', 'outline', 'ask'), go = btn('Send to agent', 'fa', 'primary agent', 'agent');
   const sync = () => {  // Ask needs a question; the agent has a default instruction for an empty one
     ask.disabled = sending || !asker.configured || !ta.value.trim();
     go.disabled = sending || !agent.configured;
@@ -1935,9 +2049,10 @@ function mentionRow(g, scope, plain) {
   const c = controls(id, g, label, scope === 'n' ? MOVED : MARKED);
   return el('article', {class: 'row' + (isDone(g) ? ' done' : ''), id: 'm-' + (scope === 'n' ? '' : scope) + uid(m.key)},
     c.tick,
-    el('span', {class: 'who'}, m.sender), el('span', {class: 'src'}, m.channel),
+    el('span', {class: 'who'}, avatar(m.sender), el('span', null, m.sender)),
+    el('span', {class: 'src'}, chanPill(m.channel), ...refPills({...m, review})),
     el('div', {class: 'body'},
-      asksYou(g) && !plain ? el('p', {class: 'ask caps'}, 'Asks you') : null,
+      asksYou(g) && !plain ? el('p', {class: 'flag'}, chip('t-ask', 'Asks you')) : null,
       ...mentionText(id, m.text),
       n > 1 ? el('p', {class: 'extra'}, n === 2 ? 'sent twice' : 'sent ' + n + ' times') : null,
       reacted ? el('p', {class: 'extra'}, 'Reacted: ' + reacted.replace(/:([\w+-]+):/g, '$1')) : null,
@@ -1953,7 +2068,8 @@ function mentionRow(g, scope, plain) {
 // rest; bare "(no comment)" pings fold into one quiet line, dealt-with rows into "Done (n)".
 function mentionGroups(items) {
   const sum = gs => gs.reduce((a, g) => a + g.length, 0);
-  const head = (text, gs) => el('h3', {class: 'group'}, text, el('span', {class: 'count num'}, String(sum(gs))));
+  const head = (text, gs, tone) => el('h3', {class: 'group'}, text,
+    el('span', {class: 'count num ' + (gs.length && tone || '')}, String(sum(gs))));
   const row = g => mentionRow(g, 'n');
   const fold = (name, text, gs) => {
     const d = el('details', {class: 'fold'}, el('summary', null, text), ...gs.map(row));
@@ -1966,9 +2082,9 @@ function mentionGroups(items) {
   const open = groups.filter(g => !isDone(g) && !isFollow(g));
   const ask = open.filter(asksYou), rest = open.filter(g => !asksYou(g));
   const bare = rest.filter(g => g[0].text === '(no comment)'), other = rest.filter(g => g[0].text !== '(no comment)');
-  const out = follow.length ? [head('Follow up', follow), ...follow.map(row)] : [];
-  out.push(head('Asks you', ask));
-  out.push(...(ask.length ? ask.map(g => mentionRow(g, 'n', true)) : [empty('Nothing is asking you in this window.')]));
+  const out = follow.length ? [head('Follow up', follow, 't-follow'), ...follow.map(row)] : [];
+  out.push(head('Asks you', ask, 't-ask'));
+  out.push(...(ask.length ? ask.map(g => mentionRow(g, 'n', true)) : [empty('Nothing is asking you in this time scope.')]));
   if (rest.length) out.push(head('Everything else', rest), ...other.map(row));
   if (bare.length) {
     const n = sum(bare);
@@ -1979,24 +2095,24 @@ function mentionGroups(items) {
 }
 function paintMentions() {
   if (!mentionItems) return;
-  count('notifications', mentionItems.length);
-  const items = todayOnly ? mentionItems.filter(m => { const d = atDate(m.at); return d && isToday(d); }) : mentionItems;
-  result('notifications', items.length, mentionItems.length, 'mention',
-    [$('win').selectedOptions[0].textContent.toLowerCase(), todayOnly && 'today only']);
-  keepFocus('mentions', () => paint('mentions', JSON.stringify([items, todayOnly, midnight(), agent, asker, followData, [...openPanels], [...busy]]),
-    () => items.length ? mentionGroups(items)
-      : todayOnly ? empty('Nothing today yet.')
-      : empty('No mentions reached the bot in this window (' + $('win').selectedOptions[0].textContent.toLowerCase()
-        + '). "Fetch live from Slack" asks Slack directly.')));
+  const f = F.notifications, q = f.q.trim().toLowerCase();
+  const scoped = f.scope === 'today' ? mentionItems.filter(m => { const d = atDate(m.at); return d && isToday(d); }) : mentionItems;
+  count('notifications', scoped.length, collapse(scoped).some(g => !isDone(g) && asksYou(g)) && 't-ask');
+  const items = scoped.filter(m => (!q || [m.sender, m.channel, m.text].join('\n').toLowerCase().includes(q))
+    && (!f.asks || asksYou([m])) && !(f.hidedone && tri(m).done));
+  result('notifications', items.length, scoped.length);
+  keepFocus('mentions', () => paint('mentions', JSON.stringify([items, f, midnight(), agent, asker, followData, [...openPanels], [...busy]]),
+    () => items.length ? mentionGroups(items) : noMatch('notifications',
+      'No mentions reached the bot in this time scope. "Fetch live from Slack" asks Slack directly.')));
 }
 async function loadMentions(force) {
   // the timed refresh never rebuilds the list under a note being typed
   if (!force && document.activeElement && document.activeElement.matches('#mentions textarea')) return;
   try {
-    // "Today only" keeps a window shorter than a day; a longer one always reaches back to midnight
-    const win = +$('win').value;
-    const hours = todayOnly && win >= 24 ? Math.max(win, Math.ceil((Date.now() - midnight()) / 3600000)) : win;
-    mentionItems = (await api('/api/mentions?hours=' + hours)).items;
+    const scope = F.notifications.scope;
+    const d = await api('/api/mentions?hours=' + hoursOf(scope).toFixed(2));
+    if (scope !== F.notifications.scope) return;  // an answer for a scope that was left
+    mentionItems = d.items;
     paintMentions();
   } catch (e) { fail('mentions', 'mentions', e); }
 }
@@ -2005,7 +2121,7 @@ async function fetchLive() {
   b.disabled = true; b.setAttribute('aria-busy', 'true'); b.textContent = 'Fetching from Slack…';
   out.hidden = false; out.textContent = 'Asking Slack. This can take up to two minutes.';
   try {
-    const r = await post('/api/live?hours=' + $('win').value);
+    const r = await post('/api/live?hours=' + Math.ceil(hoursOf(F.notifications.scope)));
     out.textContent = (r.exit ? 'exit ' + r.exit + '\n' : '') + (r.output || '(no output)');
   } catch (e) {
     out.textContent = 'Live fetch failed: ' + e.message;
@@ -2061,8 +2177,9 @@ function runCard(r) {
   const n = r.mentions.length, id = 'r' + uid(r.key);
   const c = controls(id, [r], 'bot reply, ' + when(r.started_at), MARKED);
   const who = [...new Set(r.mentions.map(m => m.sender))];
-  const d = el('details', null, el('summary', null, plural(n, 'mention') + ': '
-    + who.slice(0, 4).join(', ') + (who.length > 4 ? ' and ' + (who.length - 4) + ' more' : '')),
+  const d = el('details', null, el('summary', null, plural(n, 'mention') + ':',
+    ...who.slice(0, 4).flatMap((w, i) => [avatar(w), w + (i < who.length - 1 && i < 3 ? ',' : '')]),
+    who.length > 4 ? ' and ' + (who.length - 4) + ' more' : null),
     ...collapse(r.mentions).map(g => mentionRow(g, id + '-')));
   d.open = openRuns.has(r.session_id);
   d.addEventListener('toggle', () => {
@@ -2072,8 +2189,8 @@ function runCard(r) {
   return el('article', {class: 'run' + (tri(r).done ? ' done' : ''), id: 'run-' + uid(r.key)},
     el('div', {class: 'run-head'}, c.tick, el('span', {class: 'who num'}, stamp(r.started_at)),
       el('span', {class: 'quiet'}, r.model || 'model unknown'),
-      r.silent ? el('span', {class: 'caps quiet'}, 'Silent') : null,
-      looksFailed(r.reply) ? el('span', {class: 'caps err'}, 'Error') : null, c.more),
+      r.silent ? chip('t-mute', 'Silent') : null,
+      looksFailed(r.reply) ? chip('t-err', 'Error') : null, c.more),
     r.silent ? null : el('div', {class: 'reply'}, ...(r.reply ? markdown(r.reply) : [el('p', null,
       '(no reply recorded for this run)')])),
     c.panel,
@@ -2081,33 +2198,28 @@ function runCard(r) {
 }
 function paintReplies() {
   if (!replyData) return;
-  const d = replyData, silent = $('silent').checked, hide = $('hidedone').checked;
-  const base = todayOnly ? d.items.filter(r => isToday(r.started_at)) : d.items;
-  const items = base.filter(r => (silent || !r.silent) && !(hide && tri(r).done));
-  const nSilent = silent ? 0 : base.filter(r => r.silent).length, nOlder = d.total - d.items.length;
-  result('replies', items.length, d.total, 'run', [d.q && 'matching "' + d.q + '"', todayOnly && 'today only',
-    nSilent && nSilent + ' silent hidden', hide && 'done hidden', nOlder && nOlder + ' older not loaded']);
-  keepFocus('replies', () => paint('replies', JSON.stringify([d, silent, hide, todayOnly, midnight(), agent, asker, followData, [...openPanels], [...busy]]), () => {
-    if (!d.total) return empty(d.q ? 'No run matches "' + d.q + '".' : 'The bot has not replied yet: no cron run has woken the model.');
-    const more = el('button', {type: 'button'}, 'Show older runs');
-    more.addEventListener('click', () => { replyLimit += 50; loadReplies(true); });
-    return [...(items.length || !todayOnly ? items.map(runCard) : [empty('Nothing today yet.')]),
-      d.total > d.items.length ? el('p', {class: 'note'}, more) : null]
-      .filter(Boolean);
-  }));
+  const d = replyData, f = F.replies;
+  // ponytail: the toggles filter the loaded page only; "N older runs not loaded" says so.
+  // Move them into /api/replies if 500 loaded runs ever fall short.
+  const hasFu = r => fusOf([r.key, ...r.mentions.map(m => m.key)]).length > 0;
+  const items = d.items.filter(r => (f.silent || !r.silent) && !(f.hidedone && tri(r).done) && (!f.hasfu || hasFu(r)));
+  const older = d.total - d.items.length;
+  result('replies', items.length, d.total, older > 0 && replyLimit < 500 && [plural(older, 'older run') + ' not loaded',
+    () => { replyLimit = Math.min(500, replyLimit + 50); loadReplies(true); }]);
+  keepFocus('replies', () => paint('replies', JSON.stringify([d, f, midnight(), agent, asker, followData, [...openPanels], [...busy]]),
+    () => items.length ? items.map(runCard)
+      : d.items.length && !activeOf('replies').length ? empty('Only silent runs in this time scope ('
+        + d.items.length + '): the bot had nothing to say. "Show silent" lists them.')
+      : noMatch('replies', 'The bot has not replied in this time scope: no cron run has woken the model.')));
 }
 async function loadReplies(force) {
   // the timed refresh never rebuilds the list under a note being typed
   if (!force && document.activeElement && document.activeElement.matches('#replies textarea')) return;
-  const q = $('q').value.trim();
+  const q = F.replies.q.trim(), scope = F.replies.scope;
   try {
-    const d = await api('/api/replies?limit=' + replyLimit + '&q=' + encodeURIComponent(q));
-    // "Today only": runs come newest first, so load until the oldest one is from before midnight
-    const last = d.items[d.items.length - 1];
-    if (todayOnly && last && isToday(last.started_at) && d.items.length < d.total && replyLimit < 500) {
-      replyLimit = Math.min(500, replyLimit + 50);
-      return loadReplies(force);
-    }
+    const d = await api('/api/replies?limit=' + replyLimit + '&q=' + encodeURIComponent(q)
+      + '&hours=' + hoursOf(F.replies.scope).toFixed(2));
+    if (q !== F.replies.q.trim() || scope !== F.replies.scope) return;  // a stale answer
     if (!q) count('replies', d.total);
     replyData = {...d, q};
     paintReplies();
@@ -2148,8 +2260,8 @@ function ctxOf(f) {
 // in the thread head). ctx: its own context line (when the turns of the thread differ in it).
 function fuTurn(f, head, mixed, ctx) {
   return el('div', {class: 'turn', id: 'fup-' + f.id},
-    head ? el('p', {class: 'extra num'}, stamp(f.at), ' \u00b7 ' + statusOf(f)
-      + (mixed ? ' \u00b7 ' + (f.mode === 'ask' ? 'Ask' : 'Agent') : '')) : null,
+    head ? el('p', {class: 'extra num line'}, stamp(f.at), statusWord(f),
+      mixed ? chip(f.mode === 'ask' ? 't-info' : 't-follow', f.mode === 'ask' ? 'Ask' : 'Agent') : null) : null,
     el('p', {class: f.question ? 'q' : 'q quiet'}, f.question || DEFAULT_Q),
     ctx ? el('p', {class: 'extra'}, ctxOf(f)) : null,
     f.status === 'failed' && f.message ? el('p', {class: 'extra err'}, f.message) : null,
@@ -2163,15 +2275,21 @@ function fuThread(turns, byId) {
   const ask = turns.some(f => f.mode === 'ask'), agentTurn = turns.some(f => f.mode !== 'ask');
   const session = (turns.find(f => f.session) || {}).session, resume = (turns.find(f => f.resume) || {}).resume;
   const ctxs = [...new Set(turns.map(ctxOf))], many = turns.length > 1;
-  const label = root.source_label || 'its source';
+  const label = root.source_label || 'its source', cut = label.lastIndexOf(', ');
+  const src = text => linkTo(root.source_key, text, 'Go to the source: ' + label);
+  // "Bob, #dev" (a notification): avatar, name, channel pill; "bot reply, Fri 6 Nov 10:20": pill, date
+  const from = label.startsWith('bot reply') ? [pill('t-mute', 'Bot reply'), src(label.slice(11) || label)]
+    : cut > 0 && !label.startsWith('follow-up: ')
+      ? [avatar(label.slice(0, cut)), src(label.slice(0, cut)), chanPill(label.slice(cut + 2))]
+      : [src(label)];
   return el('article', {class: 'run' + (isDone(turns) ? ' done' : ''), id: 'fth-' + oldest.id},
     el('div', {class: 'run-head'}, c.tick,
-      el('span', {class: 'caps ' + (ask && !agentTurn ? 'ask' : 'quiet')}, ask && agentTurn ? 'Mixed' : ask ? 'Ask' : 'Agent'),
+      chip(ask && agentTurn ? 't-mute' : ask ? 't-info' : 't-follow', ask && agentTurn ? 'Mixed' : ask ? 'Ask' : 'Agent'),
       el('span', {class: 'who num'}, stamp(newest.at)),
       statusWord({running: turns.some(f => f.running), status: newest.status}),
       turns.length > 1 ? el('span', {class: 'quiet num'}, turns.length + ' turns') : null, c.more),
-    el('p', {class: 'extra from'}, 'From ', linkTo(root.source_key, label, 'Go to the source: ' + label),
-      ctxs.length === 1 && ctxs[0] ? ' \u00b7 ' + ctxs[0] : null),
+    el('p', {class: 'extra from line'}, 'From', ...from,
+      ctxs.length === 1 && ctxs[0] ? el('span', null, '\u00b7 ' + ctxs[0]) : null),
     session && !resume ? el('p', {class: 'extra'}, 'Session ', el('span', {class: 'mono'}, session)) : null,
     resume ? resumeLine(resume) : null,
     ...[...turns].reverse().map(f => fuTurn(f, many, ask && agentTurn, ctxs.length > 1)),
@@ -2179,13 +2297,16 @@ function fuThread(turns, byId) {
 }
 function paintFollowups() {
   if (!followData) return;
-  const all = followData.items, hide = $('hidedone-f').checked, {byId, threads} = fuThreads(all);
-  const shown = threads.filter(t => !(hide && isDone(t)) && (!todayOnly || t.some(f => isToday(f.at))));
-  count('followups', threads.filter(t => !isDone(t)).length);
-  result('followups', shown.length, threads.length, 'thread', [hide && 'done hidden', todayOnly && 'today only']);
-  keepFocus('followups', () => paint('followups', JSON.stringify([all, hide, todayOnly, midnight(), agent, asker, [...openPanels], [...busy]]),
-    () => !all.length ? empty('No follow-ups yet. "Follow up" on a notification or a bot reply starts one.')
-      : shown.length ? shown.map(t => fuThread(t, byId)) : empty(todayOnly ? 'Nothing today yet.' : 'Every follow-up is done.')));
+  const all = followData.items, f = F.followups, {byId, threads} = fuThreads(all);
+  const since = f.scope === 'today' ? midnight() : f.scope === '7d' ? Date.now() - 7 * 86400000 : 0;
+  const list = threads.filter(t => !(f.hidedone && isDone(t)) && (!since || t.some(x => Date.parse(x.at) >= since))
+    && (!f.running || t.some(x => x.running)) && (!f.agent || t.some(x => x.mode !== 'ask')));
+  const open = threads.filter(t => !isDone(t)).length;
+  count('followups', open, open && 't-follow');
+  result('followups', list.length, threads.length);
+  keepFocus('followups', () => paint('followups', JSON.stringify([all, f, midnight(), agent, asker, [...openPanels], [...busy]]),
+    () => list.length ? list.map(t => fuThread(t, byId))
+      : noMatch('followups', 'No follow-ups yet. "Follow up" on a notification or a bot reply starts one.')));
 }
 async function loadFollowups(force) {
   // the timed refresh never rebuilds a list under a follow-up being typed
@@ -2203,19 +2324,19 @@ async function loadFollowups(force) {
 
 // --- activity
 async function loadActivity() {
-  const errOnly = $('erronly').checked;
+  const errOnly = F.activity.erronly;
   try {
     const d = await api('/api/activity');
     count('activity', Object.values(d.counts).reduce((a, b) => a + b, 0));
     paint('counts', JSON.stringify(d.counts), () => Object.keys(OUTCOME).map(k =>
       el('div', null, el('dt', null, OUTCOME[k]), el('dd', null, Number(d.counts[k] || 0).toLocaleString()))));
     const items = errOnly ? d.items.filter(i => i.outcome === 'error') : d.items;
-    result('activity', items.length, d.items.length, 'run', [errOnly && 'errors only']);
+    result('activity', items.length, d.items.length);
     paint('activity', JSON.stringify([items, errOnly]), () => {
-      if (!items.length) return empty(errOnly ? 'No errors in the last ' + d.items.length + ' runs.' : 'No runs recorded yet.');
+      if (!items.length) return noMatch('activity', 'No runs recorded yet.');
       const row = i => el('tr', null, el('td', {class: 'num'}, when(i.claimed_at)),
         el('td', {class: 'num'}, when(i.finished_at)),
-        el('td', {class: TONE[i.outcome] || ''}, OUTCOME[i.outcome] || String(i.outcome)),
+        el('td', null, chip(TONE[i.outcome] || 't-mute', OUTCOME[i.outcome] || String(i.outcome))),
         el('td', {class: 'quiet'}, String(i.status || '-')), el('td', {class: 'err'}, i.error ? String(i.error) : ''));
       return el('div', {class: 'scroll'}, el('table', null,
         el('thead', null, el('tr', null, ...['Claimed', 'Finished', 'Outcome', 'Status', 'Error'].map(
@@ -2268,63 +2389,204 @@ TABS.forEach((t, i) => {
   });
 });
 addEventListener('hashchange', () => show(location.hash.slice(1)));
-$('win').addEventListener('change', loadMentions);
-$('live').addEventListener('click', fetchLive);
-$('silent').addEventListener('change', loadReplies);
-$('hidedone').addEventListener('change', paintReplies);
-$('hidedone-f').addEventListener('change', paintFollowups);
 
-// --- filters: every option survives a reload. One versioned JSON value; storage may be absent.
-const DEFAULTS = {win: '168', silent: false, hidedone: false, 'hidedone-f': false, erronly: false, q: ''};
-const FILTER_IDS = Object.keys(DEFAULTS);
-const val = c => c.type === 'checkbox' ? c.checked : c.value;
-const put = (c, v) => { if (c.type === 'checkbox') c.checked = v; else c.value = v; };
-function saveFilters() {
-  try {
-    localStorage.setItem('smw-filters', JSON.stringify(
-      {v: 1, tab, today: todayOnly, ...Object.fromEntries(FILTER_IDS.map(id => [id, val($(id))]))}));
-    localStorage.removeItem('smw-today');
-  } catch (e) { /* this page only */ }
-}
-function applyToday(on) {
-  todayOnly = on;
-  for (const c of document.querySelectorAll('.today')) c.checked = on;
-}
-// The line under the filter bar: how much is shown and what is applied, in words.
-function result(name, n, total, noun, applied) {
-  const text = 'Showing ' + n + ' of ' + plural(total, noun) + applied.filter(Boolean).map(a => ' · ' + a).join('');
-  if ($('res-' + name).textContent !== text) $('res-' + name).textContent = text;
-  const changed = todayOnly || FILTER_IDS.some(id => val($(id)) !== DEFAULTS[id]);
-  for (const b of document.querySelectorAll('.reset')) b.hidden = !changed;
-}
-function resetFilters(e) {
-  for (const id of FILTER_IDS) put($(id), DEFAULTS[id]);
-  applyToday(false);
-  try { localStorage.removeItem('smw-filters'); } catch (err) { /* nothing was kept */ }
-  e.target.closest('section').querySelector('.bar input, .bar select').focus();  // the button hides
-  loadMentions(true); loadReplies(true); paintFollowups(); loadActivity();
+// --- filter bar: one per tab, built from BARS. scopes: the segmented time scope [value, label]
+// and `scope` its default; toggles: [key, label, tone]; apply(key): what a change has to redo.
+const SCOPES = [['today', 'Today'], ['24h', '24 h'], ['7d', '7 days'], ['30d', '30 days']];
+const BARS = {
+  notifications: {noun: 'mentions', search: 'Search sender, source or text', scopes: SCOPES, scope: '7d',
+    toggles: [['asks', 'Asks you only', 't-ask'], ['hidedone', 'Hide done', 't-accent']],
+    apply: key => key === 'scope' ? loadMentions(true) : paintMentions()},
+  replies: {noun: 'runs', search: 'Search replies and mentions', scopes: SCOPES, scope: '30d',
+    toggles: [['silent', 'Show silent', 't-accent'], ['hidedone', 'Hide done', 't-accent'],
+      ['hasfu', 'Has follow-up', 't-follow']],
+    apply: key => { if (key !== 'scope' && key !== 'q') return paintReplies();
+      replyLimit = 50; loadReplies(true); }},  // a new scope or search starts on its first page
+  followups: {noun: 'threads', scopes: [['today', 'Today'], ['7d', '7 days'], ['all', 'All']], scope: 'all',
+    toggles: [['hidedone', 'Hide done', 't-accent'], ['running', 'Running only', 't-ok'],
+      ['agent', 'Agent only', 't-follow']],
+    apply: () => paintFollowups()},
+  activity: {noun: 'runs', toggles: [['erronly', 'Errors only', 't-err']], apply: () => loadActivity()},
+};
+const HOURS = {'24h': 24, '7d': 168, '30d': 720};
+// "Today" reaches back to the browser's local midnight (the API wants more than 0 hours).
+const hoursOf = scope => scope === 'today' ? Math.max(0.02, (Date.now() - midnight()) / 3600000) : HOURS[scope];
+const defaults = name => ({...(BARS[name].scopes ? {scope: BARS[name].scope} : {}),
+  ...(BARS[name].search ? {q: ''} : {}), ...Object.fromEntries(BARS[name].toggles.map(t => [t[0], false]))});
+// The state of every filter, per tab. Kept in localStorage "smw-filters" as one versioned JSON
+// value (v2: {v, tab, <tab>: {scope, q, toggles}}) and read here, before the first fetch.
+const F = Object.fromEntries(Object.keys(BARS).map(name => [name, defaults(name)]));
+// v1 (2.13.1) had one window dropdown (hours in `win`) and one `today` switch shared by three
+// tabs: both are the time scope now.
+function migrate(s) {
+  const today = s.today === true ? 'today' : undefined;
+  return {tab: s.tab,
+    notifications: {scope: today || {1: '24h', 24: '24h', 168: '7d', 720: '30d'}[s.win]},
+    replies: {scope: today, silent: s.silent, hidedone: s.hidedone, q: s.q},
+    followups: {scope: today, hidedone: s['hidedone-f']}, activity: {erronly: s.erronly}};
 }
 let saved = {};
 try {
   const s = JSON.parse(localStorage.getItem('smw-filters'));
-  if (s && s.v === 1) saved = s;
-  else if (localStorage.getItem('smw-today') === '1') saved = {today: true};  // the key before 2.13.1
+  saved = s && s.v === 2 ? s : s && s.v === 1 ? migrate(s) : {};
 } catch (e) { /* no storage or not JSON: defaults */ }
-for (const id of FILTER_IDS) put($(id), typeof saved[id] === typeof DEFAULTS[id] ? saved[id] : DEFAULTS[id]);
-if ($('win').selectedIndex < 0) $('win').value = DEFAULTS.win;
-applyToday(saved.today === true);
-for (const c of document.querySelectorAll('.today')) {
-  c.addEventListener('change', () => {
-    applyToday(c.checked); saveFilters();
-    loadMentions(true); loadReplies(true); paintFollowups();
-  });
+for (const [name, f] of Object.entries(F)) {  // known keys only, each with a value of its kind
+  const got = saved[name] || {};
+  for (const k of Object.keys(f)) {
+    if (k === 'scope' ? BARS[name].scopes.some(o => o[0] === got[k]) : typeof got[k] === typeof f[k]) f[k] = got[k];
+  }
 }
-for (const b of document.querySelectorAll('.bar')) b.addEventListener('input', saveFilters);
-for (const b of document.querySelectorAll('.reset')) b.addEventListener('click', resetFilters);
-$('erronly').addEventListener('change', loadActivity);
+function saveFilters() {
+  try {
+    localStorage.setItem('smw-filters', JSON.stringify({v: 2, tab, ...F}));
+  } catch (e) { /* this page only */ }
+}
+// What differs from the defaults on a tab, as [{key, label}]: the chips under the bar.
+function activeOf(name) {
+  const cfg = BARS[name], f = F[name], out = [];
+  if (cfg.scopes && f.scope !== cfg.scope) out.push({key: 'scope', label: cfg.scopes.find(o => o[0] === f.scope)[1]});
+  for (const [key, label] of cfg.toggles) if (f[key]) out.push({key, label});
+  const q = (f.q || '').trim();
+  if (q) out.push({key: 'q', label: 'Search: ' + (q.length > 28 ? q.slice(0, 27) + '\u2026' : q)});
+  return out;
+}
+function setFilter(name, key, value) {
+  F[name][key] = value;
+  saveFilters();
+  syncBar(name);
+  BARS[name].apply(key);
+}
+function clearAll(name) {
+  Object.assign(F[name], defaults(name));
+  saveFilters();
+  syncBar(name);
+  // the button that was pressed is gone
+  $('filters-' + name).querySelector('input, [aria-checked=true], button').focus();
+  BARS[name].apply('scope');
+}
+// Zero results: say which filters are on and offer the way out; `plain` when none is.
+function noMatch(name, plain) {
+  const on = activeOf(name);
+  if (!on.length) return empty(plain);
+  const clear = el('button', {type: 'button'}, 'Clear all');
+  clear.addEventListener('click', () => clearAll(name));
+  return el('p', {class: 'note'}, 'Nothing matches ' + on.map(a => a.label).join(' + ') + '.', clear);
+}
+const bars = {};
+function buildBar(name) {
+  const cfg = BARS[name], root = $('filters-' + name), ui = bars[name] = {seg: {}, tog: {}}, parts = [];
+  if (cfg.search) {
+    ui.q = el('input', {type: 'search', id: 'q-' + name, placeholder: cfg.search, 'aria-label': cfg.search,
+      'aria-keyshortcuts': '/'});
+    ui.clear = el('button', {type: 'button', class: 'clear', 'aria-label': 'Clear search'}, icon('x'));
+    let typing;
+    ui.q.addEventListener('input', () => {
+      F[name].q = ui.q.value;
+      saveFilters();
+      syncBar(name);
+      clearTimeout(typing);
+      typing = setTimeout(() => cfg.apply('q'), 200);
+    });
+    ui.clear.addEventListener('click', () => { setFilter(name, 'q', ''); ui.q.focus(); });
+    ui.q.addEventListener('keydown', e => { if (e.key === 'Escape' && ui.q.value) setFilter(name, 'q', ''); });
+    parts.push(el('div', {class: 'search'}, icon('search'), ui.q, ui.clear));
+  }
+  if (cfg.scopes) {  // a radio group: one tab stop, the arrow keys move and select
+    const seg = el('div', {class: 'seg', role: 'radiogroup', 'aria-label': 'Time scope'});
+    cfg.scopes.forEach(([value, label], i) => {
+      const b = ui.seg[value] = el('button', {type: 'button', role: 'radio'}, label);
+      b.addEventListener('click', () => setFilter(name, 'scope', value));
+      b.addEventListener('keydown', e => {
+        const n = cfg.scopes.length;
+        const to = {ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: n - 1}[e.key];
+        if (to === undefined) return;
+        e.preventDefault();
+        const next = cfg.scopes[(to + n) % n][0];
+        setFilter(name, 'scope', next);
+        ui.seg[next].focus();
+      });
+      seg.append(b);
+    });
+    // 640px and narrower: the toggle chips sit behind this button
+    ui.more = el('button', {type: 'button', class: 'more', 'aria-expanded': 'false', 'aria-controls': 'tg-' + name});
+    ui.more.addEventListener('click', () => ui.more.setAttribute('aria-expanded', String(root.classList.toggle('open'))));
+    parts.push(seg, ui.more);
+  }
+  const toggles = el('div', {class: 'toggles', id: 'tg-' + name});
+  for (const [key, label, tone] of cfg.toggles) {
+    const b = ui.tog[key] = el('button', {type: 'button', class: 'tog ' + tone}, icon('check'), label);
+    b.addEventListener('click', () => setFilter(name, key, !F[name][key]));
+    toggles.append(b);
+  }
+  ui.count = el('span');
+  parts.push(toggles, el('span', {class: 'tally num', role: 'status'}, el('span', {class: 'vh'}, 'Showing '),
+    ui.count, el('span', {class: 'vh'}, ' ' + cfg.noun)));
+  if (name === 'notifications') {
+    const live = el('button', {type: 'button', id: 'live', class: 'act'}, 'Fetch live from Slack');
+    live.addEventListener('click', fetchLive);
+    parts.push(live);
+  }
+  ui.active = el('div', {class: 'active', hidden: ''});
+  root.append(...parts, ui.active);
+  syncBar(name);
+}
+// The controls of a bar follow F; then the chips under it.
+function syncBar(name) {
+  const f = F[name], ui = bars[name];
+  if (ui.q) {
+    if (ui.q.value !== f.q) ui.q.value = f.q;
+    ui.clear.hidden = !f.q;
+  }
+  for (const [value, b] of Object.entries(ui.seg)) {
+    b.setAttribute('aria-checked', String(value === f.scope));
+    b.tabIndex = value === f.scope ? 0 : -1;
+  }
+  for (const [key, b] of Object.entries(ui.tog)) b.setAttribute('aria-pressed', String(f[key]));
+  if (ui.more) ui.more.textContent = 'Filters (' + Object.keys(ui.tog).filter(key => f[key]).length + ')';
+  drawActive(name);
+}
+// Under the bar, only when there is something to say: one removable chip per active filter and
+// "Clear all"; what is older than the loaded page as a quiet suffix with "Show older".
+function drawActive(name) {
+  const ui = bars[name], on = activeOf(name), sig = JSON.stringify([on, ui.older && ui.older[0]]);
+  if (ui.sig === sig) return;  // a refresh never replaces a focused chip
+  ui.sig = sig;
+  const had = ui.active.contains(document.activeElement), kids = on.map(a => {
+    const b = el('button', {type: 'button', class: 'xchip', 'aria-label': 'Remove filter: ' + a.label}, a.label, icon('x'));
+    b.addEventListener('click', () => setFilter(name, a.key, defaults(name)[a.key]));
+    return b;
+  });
+  if (on.length) {
+    const clear = el('button', {type: 'button', class: 'link'}, 'Clear all');
+    clear.addEventListener('click', () => clearAll(name));
+    kids.push(clear);
+  }
+  if (ui.older) {
+    const more = el('button', {type: 'button', class: 'link'}, 'Show older');
+    more.addEventListener('click', () => ui.older[1]());
+    kids.push(el('span', {class: 'older'}, ui.older[0] + ' \u00b7 ', more));
+  }
+  ui.active.hidden = !kids.length;
+  ui.active.replaceChildren(...kids);
+  if (had) (ui.active.querySelector('button') || $('filters-' + name).querySelector('input, button')).focus();
+}
+// The count in the bar ("15 of 90"); older: [text, load more] when the server has more than is loaded.
+function result(name, n, total, older) {
+  const ui = bars[name], text = n.toLocaleString() + ' of ' + total.toLocaleString();
+  if (ui.count.textContent !== text) ui.count.textContent = text;
+  ui.older = older || null;
+  drawActive(name);
+}
+Object.keys(BARS).forEach(buildBar);
+// "/" puts the caret in the search field of the open tab, unless a field already has it
+addEventListener('keydown', e => {
+  const q = bars[tab] && bars[tab].q;
+  if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || !q || e.target.closest('input, textarea, [contenteditable]')) return;
+  e.preventDefault();
+  q.focus();
+  q.select();
+});
 addEventListener('resize', fit);
-let typing;
-$('q').addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(loadReplies, 250); });
 
 loadStatus();
 show(location.hash.slice(1) || saved.tab);  // the hash wins; filters are already applied

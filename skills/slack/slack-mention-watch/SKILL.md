@@ -1,7 +1,7 @@
 ---
 name: slack-mention-watch
 description: Use when the user asks about Slack pings, mentions or what they missed, wants @mention alerts or a triaged digest while away, or asks to start/stop/open the mention dashboard (local UI server); can opt-in auto-react (:eyes: to questions, :raised_hands: to thanks) and opt-in start a background read-only review agent for PRs it is asked to review.
-version: 2.13.1
+version: 2.14.0
 author: LaansDole
 license: MIT
 metadata:
@@ -565,9 +565,9 @@ or `slack_mention_watch_cron.py`, or a name starting with `slack-mention`. `--jo
 
 | Tab | Source | Shows |
 | --- | --- | --- |
-| Notifications | cron sessions in `~/.hermes/state.db` | Mentions the bot received in the last 1 h / 24 h / 7 d / 30 d, deduped by permalink, with their `Reacted:` and `review:` lines, a "dealt with" checkbox and a "Follow up" panel per row. Slack links, `code` and code fences are rendered; text longer than four lines is cut with a "Show more" button. "Fetch live from Slack" runs `watch_mentions.py --recent <hours>` on click only (never on load or refresh) and shows its output. |
-| Bot replies | same sessions | Each run that woke the model: date, model, the reply sent to Slack (or a SILENT badge) and the mentions that run was given ("2 mentions: Bob, Eve"). Each run has its own "dealt with" checkbox and "Follow up" panel, and so has every mention inside it. Searchable; "Show silent runs" and "Hide done" filters. |
-| Follow-ups | the triage file | Every Ask and every agent session, grouped into threads (one per session; a follow-up of a follow-up joins its thread), newest activity first; the count is the threads that are not done. Each thread: one "dealt with" checkbox for all its turns, ASK / AGENT / MIXED, status, a link back to the root source, the resume command once, then the turns oldest first: your text, status, and the answer or final report. The Slack context that went along shows once per thread when every turn had the same, else per turn. "Hide done" filter. |
+| Notifications | cron sessions in `~/.hermes/state.db` | Mentions the bot received today / in the last 24 h / 7 d / 30 d, deduped by permalink, with their `Reacted:` and `review:` lines, a "dealt with" checkbox and a "Follow up" panel per row. Each row has the sender's initials avatar, a coloured source pill (`#channel`, `DM`, and `Jira KEY` / `Linear KEY` / `PR repo#N` when the text names one) and an "Asks you" chip. Slack links, `code` and code fences are rendered; text longer than four lines is cut with a "Show more" button. "Fetch live from Slack" runs `watch_mentions.py --recent <hours>` on click only (never on load or refresh) and shows its output. Filters: search, "Asks you only", "Hide done". |
+| Bot replies | same sessions | Each run that woke the model: date, model, the reply sent to Slack (or a Silent chip) and the mentions that run was given ("2 mentions: Bob, Eve"). Each run has its own "dealt with" checkbox and "Follow up" panel, and so has every mention inside it. Scope today / 24 h / 7 d / 30 d (default 30 d); search; "Show silent", "Hide done", "Has follow-up" filters. |
+| Follow-ups | the triage file | Every Ask and every agent session, grouped into threads (one per session; a follow-up of a follow-up joins its thread), newest activity first; the count is the threads that are not done. Each thread: one "dealt with" checkbox for all its turns, an ASK / AGENT / MIXED chip, a status chip, a link back to the root source, the resume command once, then the turns oldest first: your text, status, and the answer or final report. The Slack context that went along shows once per thread when every turn had the same, else per turn. Scope today / 7 d / all; "Hide done", "Running only", "Agent only" filters. |
 | Activity | `~/.hermes/cron/executions.db` | Counts and a table: nothing new (gate suppressed the run), sent, error, missed. |
 | Reviews | `review_spawn.py --sessions` | The review session table. |
 
@@ -575,16 +575,20 @@ The status bar and the open tab refresh every 30 s. A mention only appears under
 once a digest run carried it; in alert mode (`--no-agent`) there are no cron sessions, so use the
 live fetch there.
 
-**Today only** (a checkbox on Notifications, Bot replies and Follow-ups; one switch for the three)
-shows what is from the browser's local day: mentions and runs dated
-today, follow-up threads with a turn today. On Notifications a window shorter than a day still
-applies. The tab counts do not change.
+Every tab has a sticky filter bar under the tabs: search, a time-scope segmented control,
+toggle chips for the state filters, and on the right the tally ("7 of 365") and the tab's action.
+**Today** in the scope shows what is from the browser's local day: mentions and runs dated today,
+follow-up threads with a turn today. The tab counts do not change. Filters that differ from the
+defaults show as removable chips on a second line with "Clear all" (per tab); when nothing
+matches, the page names the filters and offers "Clear all". "/" focuses the search field. On a
+narrow screen the toggles sit behind a "Filters (n)" button. All filters and the active tab are
+remembered by the browser (localStorage key `smw-filters`, one set per tab; a 2.13.1 value is
+migrated).
 
-Every tab has the same filter bar under the tabs: search, scope (Window, Today only), state
-toggles (Show silent runs, Hide done, Errors only), and the tab's action on the right. The line
-under it says what is shown ("Showing 7 of 365 runs · today only · done hidden"). All filters
-and the active tab are remembered by the browser (localStorage key `smw-filters`); "Reset
-filters" puts them back to the defaults and clears the key.
+Colour carries meaning, always with a word: ochre = needs you (Asks you, Paused), green =
+running / answered / sent, rust = error / failed, violet = follow-ups and agents, teal = Ask and
+DMs, blue = channels and links. The dot before a running state pulses (not under
+`prefers-reduced-motion`). `DESIGN.md` has the tokens and their contrast.
 
 Controls, per watched job:
 

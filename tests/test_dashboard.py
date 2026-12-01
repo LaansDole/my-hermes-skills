@@ -246,6 +246,8 @@ class RepliesTest(Base):
         r = dash.replies(DIGEST, limit=1, offset=1)
         self.assertEqual((r["total"], [i["session_id"] for i in r["items"]]), (3, ["s2"]))
         self.assertEqual(dash.replies(EXTRA), {"items": [], "total": 0})
+        hours = lambda h: [i["session_id"] for i in dash.replies(DIGEST, hours=h)["items"]]
+        self.assertEqual((hours(1.5), hours(3), hours(24 * 30)), (["s1"], ["s1", "s2"], ["s1", "s2", "old"]))
         with self.assertRaises(dash.BadRequest):
             dash.replies("zzz000")
 
@@ -1334,16 +1336,41 @@ class TriageHttpTest(TriageBase, HttpBase):
                      "Include Slack thread and images", "'Ask'", "'Send to agent'",
                      "Ask answers here in about a minute.", "Open in Follow-ups",
                      'id="tab-followups"', "'run-' + ", "'m-' + ", "SLACK_DASHBOARD_FOLLOWUP_CMD",
-                     "SLACK_DASHBOARD_ASK_CMD", "'bot reply, '", 'id="hidedone"', "prefers-reduced-motion",
-                     "'Show more'", "'Show less'", "aria-expanded", "'Page refreshed '", "Show silent runs",
-                     "localStorage.setItem('smw-filters'", "localStorage.getItem('smw-today')",
-                     "Reset filters</button>", 'id="res-replies"', "'Showing '"):
+                     "SLACK_DASHBOARD_ASK_CMD", "'bot reply, '", "prefers-reduced-motion",
+                     "'Show more'", "'Show less'", "aria-expanded", "'Page refreshed '"):
             self.assertIn(want, page)
         for gone in ("Start agent", "Resume agent", "'Save'", "'Clear'"):
             self.assertNotIn(gone, page)
         tabs = [page.index(f'id="tab-{t}"') for t in ("replies", "followups", "activity")]
         self.assertEqual(tabs, sorted(tabs))
         self.assertNotRegex(page, r"\.(inner|outer)HTML\b|insertAdjacentHTML|document\.write")
+
+    def test_page_has_the_filter_bar_and_the_colour_tokens(self):
+        page = self.req("GET", "/")[2]
+        for want in ("role: 'radiogroup'", "role: 'radio'", "'aria-checked'", "'aria-pressed'",  # segmented, toggles
+                     "'Today'", "'24 h'", "'7 days'", "'30 days'", "'All'",
+                     "'Asks you only'", "'Hide done'", "'Show silent'", "'Has follow-up'", "'Running only'",
+                     "'Agent only'", "'Errors only'", "'Clear all'", "'Remove filter: '", "'Filters ('",
+                     "'Search sender, source or text'", "'Search replies and mentions'", "e.key !== '/'",
+                     'id="filters-notifications"', 'id="filters-replies"', 'id="filters-followups"',
+                     'id="filters-activity"', "position: sticky", "' of '", "'Nothing matches '",
+                     # storage: v2 per tab, v1 (Window + Today only) migrated
+                     "localStorage.setItem('smw-filters'", "{v: 2, tab, ...F}", "s.v === 1 ? migrate(s)",
+                     "s.today === true ? 'today'", "{1: '24h', 24: '24h', 168: '7d', 720: '30d'}[s.win]",
+                     "'&hours=' + hoursOf(F.replies.scope)",
+                     # colour: every role has an ink and a tint; chips, pills, avatars
+                     "--ask:", "--follow:", "--ok:", "--err:", "--info:", "--accent-t:", "--ask-t:",
+                     "--follow-t:", "--ok-t:", "--err-t:", "--info-t:", "--mute-t:", "--follow-fill:",
+                     ".chip", ".pill", ".av ", "@keyframes pulse", ".live::before { animation: none; }",
+                     "'aria-hidden': 'true'}, initials", "'primary agent'", "createElementNS"):
+            self.assertIn(want, page)
+        for gone in ('id="win"', "Today only", "smw-today", "Reset filters", "Show silent runs", "<select",
+                     "--hold"):
+            self.assertNotIn(gone, page)
+        self.assertNotRegex(page, r"#000\b|#fff\b|gradient\(|backdrop-filter")
+        code, _, raw = self.req("GET", "/api/replies?hours=1.5")
+        self.assertEqual((code, [i["session_id"] for i in json.loads(raw)["items"]]), (200, ["s1"]))
+        self.assertEqual(self.req("GET", "/api/replies?hours=0")[0], 400)
 
 
 if __name__ == "__main__":
