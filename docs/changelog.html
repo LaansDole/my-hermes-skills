@@ -183,7 +183,7 @@
   <div class="page-head">
     <h1>Changelog</h1>
     <p class="lede">
-      33 entries across 18 skills, newest first, from each skill's <code>CHANGELOG.md</code>.
+      34 entries across 18 skills, newest first, from each skill's <code>CHANGELOG.md</code>.
       Every push that bumps a version is also published as a
       <a href="https://github.com/LaansDole/my-hermes-skills/releases" target="_blank" rel="noopener">GitHub release</a>.
     </p>
@@ -193,6 +193,11 @@
     <section class="month" aria-labelledby="m-december-2026">
       <h2 id="m-december-2026">December 2026</h2>
       <ol class="rows">
+        <li class="cl-row" id="slack-mention-watch-2.13.1">
+          <time class="r-date sc" datetime="2026-12-01">1 Dec</time>
+          <p class="cl-skill"><a href="index.html#entry-slack-mention-watch">slack-mention-watch</a><span class="sc">v2.13.1</span></p>
+          <div class="cl-changes"><p class="cl-kind">Changed</p><ul><li>Dashboard: a done bot reply, notification or follow-up thread recedes as a whole (head, body, question, source link and status words in the secondary ink).</li><li>Dashboard: a notification row has its time and actions on one line ("14:19 · Open · Follow up"). Dates are relative everywhere: "14:19" today, "Yesterday 14:19", else "Mon 30 Nov, 14:19"; the full date is in the tooltip.</li><li>Dashboard: mention text renders Slack links (<code>&lt;url|label&gt;</code>, <code>&lt;url&gt;</code>, bare https URLs), inline code and code fences, collapses runs of blank lines, and is cut to four lines with a "Show more" / "Show less" button. "Reacted: :eyes:" reads "Reacted: eyes". Bot replies render <code>&lt;url|label&gt;</code> links too.</li><li>Dashboard: the "Asks you" marker sits on its own line above the text and is left out under the "Asks you" heading.</li><li>Dashboard: filters sit left and the tab's action right; the helper sentence is a small line under the row. The Bot replies note reads "4 of 6 runs: 1 silent hidden, 1 done hidden." and counts runs that are not loaded yet.</li><li>Dashboard: a run's mentions line names the senders ("2 mentions: Bob, Eve") and has a drawn disclosure marker, like the "Done (n)" fold.</li><li>Dashboard: follow-up threads read as a conversation: each turn of a longer thread starts with "14:22 · answered", the question is in the UI sans, the answer in the serif. The Slack context line shows once per thread when all turns share it. The separate "Session" line is gone when a resume command (which holds the id) exists. An empty question reads "Default instruction: work out what is being asked".</li><li>Dashboard: "Updated 14:26" is now "Page refreshed 14:26".</li></ul><p class="cl-kind">Fixed</p><ul><li>Dashboard: a long model name, sender or command could widen the page past the viewport.</li></ul></div>
+        </li>
         <li class="cl-row" id="slack-mention-watch-2.13.0">
           <time class="r-date sc" datetime="2026-12-01">1 Dec</time>
           <p class="cl-skill"><a href="index.html#entry-slack-mention-watch">slack-mention-watch</a><span class="sc">v2.13.0</span></p>

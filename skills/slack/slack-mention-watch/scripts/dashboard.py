@@ -1241,8 +1241,10 @@ PAGE = r"""<!doctype html>
 @media (width <= 640px) { :root { --pad: 16px; } }
 * { box-sizing: border-box; }
 html { scrollbar-color: var(--edge) var(--paper); }
+/* overflow-wrap is inherited: no long name, model or command can widen the page past the viewport */
 body { margin: 0; padding: 0 0 96px; background: var(--paper); color: var(--ink);
-       font: 0.9375rem/1.55 var(--ui); caret-color: var(--accent); accent-color: var(--accent); }
+       font: 0.9375rem/1.55 var(--ui); caret-color: var(--accent); accent-color: var(--accent);
+       overflow-wrap: anywhere; }
 ::selection { background: var(--accent); color: var(--on-accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 [role=tabpanel]:focus-visible, [role=tab]:focus-visible { outline-offset: -2px; }
@@ -1254,7 +1256,9 @@ h1, h2, h3, p { margin: 0; }
 .small { font-size: 0.8125rem; }
 .mono { font-family: var(--mono); font-size: 0.8125rem; }
 .caps, th { font-size: 0.75rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
-.hold { color: var(--hold); } .ok { color: var(--ok); } .err { color: var(--err); }
+/* --dim is set inside a done row or run only: there every marker and link recedes with the text */
+.hold { color: var(--dim, var(--hold)); } .ok { color: var(--dim, var(--ok)); }
+.err { color: var(--dim, var(--err)); }
 a { color: var(--accent); text-decoration: none; text-underline-offset: 3px; }
 a:hover, a:focus-visible { text-decoration: underline; }
 
@@ -1276,7 +1280,7 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; }
 textarea { display: block; width: 100%; min-height: 5.5em; padding: 8px 12px; background: var(--paper);
            border: 1px solid var(--edge); border-radius: 6px; resize: vertical; }
 button.link { min-height: 0; padding: 4px 0; background: none; border: 0; border-radius: 0;
-              color: var(--accent); }
+              color: var(--accent); text-align: inherit; }
 button.link:hover:not(:disabled), button.link:active:not(:disabled) {
   background: none; text-decoration: underline; text-underline-offset: 3px; }
 label { display: inline-flex; align-items: center; gap: 8px; }
@@ -1330,37 +1334,51 @@ h2 span { font-weight: 400; color: var(--ink-2); }
                                  box-shadow: inset 0 -2px 0 var(--ink); }
 .count { font-weight: 400; color: var(--ink-2); }
 
-.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 16px var(--pad); }
-.tools input[type=search] { flex: 1 1 320px; }
+/* filter row: filters on the left, the tab's action on the right, one quiet line under it */
+.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 14px var(--pad) 10px; }
+.filters { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 8px 20px; }
+.filters label { min-height: 36px; }
+.filters input[type=search] { flex: 1 1 320px; }
+.hint { padding: 0 var(--pad) 12px; color: var(--ink-2); font-size: 0.8125rem; }
 .note { padding: 20px var(--pad); color: var(--ink-2); }
 .note.err { color: var(--err); font-weight: 600; }
+@media (width <= 640px) { .filters label { min-height: 44px; } }
 
-/* notifications: fixed columns, one size, hairline between rows */
-.row { display: grid; grid-template-columns: 160px 240px minmax(0, 1fr) 140px; gap: 4px 24px;
+/* notifications: fixed columns, one size, hairline between rows. --fg is the text colour of a row
+   or run: a done one recedes to ink-2 as a whole (never struck through), a row inside a run sets
+   its own. */
+.row, .run { --fg: var(--ink); --dim: initial; }
+.row.done, .run.done { --fg: var(--ink-2); --dim: var(--ink-2); }
+.row { display: grid; grid-template-columns: 24px 160px 240px minmax(0, 1fr) 264px; gap: 4px 24px;
        padding: 14px var(--pad); border-bottom: 1px solid var(--rule);
        transition: background-color 150ms ease-out; }
 .row:hover, .row:focus-within { background: var(--wash); }
 .group { display: flex; align-items: baseline; gap: 8px; padding: 26px var(--pad) 10px;
          border-bottom: 1px solid var(--rule); font-size: 0.9375rem; font-weight: 600; }
 .fold { margin: 0; border-bottom: 1px solid var(--rule); }
-.fold > summary { padding: 12px var(--pad); color: var(--ink-2); }
+.fold > summary { display: block; padding: 12px var(--pad); }
 .fold[open] > summary { border-bottom: 1px solid var(--rule); }
 .fold .row:last-child { border-bottom: 0; }
-.who { font-weight: 600; overflow-wrap: anywhere; }
-.src { color: var(--ink-2); overflow-wrap: anywhere; }
-.txt, .reply { font-family: var(--read); font-size: 1rem; line-height: 1.5; white-space: pre-wrap;
-               overflow-wrap: anywhere; }
-.ask { margin-right: 8px; font-family: var(--ui); color: var(--accent); }
-.extra { margin-top: 4px; color: var(--ink-2); font-size: 0.8125rem; overflow-wrap: anywhere; }
-.at { text-align: right; color: var(--ink-2); }
-.at a { display: block; }
-/* triage rows: a leading "dealt with" checkbox; done rows recede to ink-2, never struck through */
-.row.tri { grid-template-columns: 24px 160px 240px minmax(0, 1fr) 140px; }
 .tick { align-self: start; padding: 4px 4px 4px 0; cursor: pointer; }
-.row.done .who, .row.done .txt { color: var(--ink-2); }
-.extra.one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.at button { display: block; margin-left: auto; }
-.panel, .turn { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule); }
+.who { font-weight: 600; color: var(--fg); overflow-wrap: anywhere; }
+.src { color: var(--ink-2); overflow-wrap: anywhere; }
+.txt, .reply { font-family: var(--read); font-size: 1rem; line-height: 1.5; color: var(--fg);
+               white-space: pre-wrap; overflow-wrap: anywhere; }
+.txt > *, .reply > * { margin: 0; }
+.txt > * + *, .reply > * + * { margin-top: 0.75em; }
+.txt a, .reply a, .from button.link { color: var(--dim, var(--accent)); text-decoration: underline; }
+.txt code, .reply code { padding: 0 3px; border-radius: 3px; background: var(--band);
+                         font: 0.9375rem var(--mono); }
+.txt pre { margin-inline: 0; margin-bottom: 0; padding: 8px 12px; }
+/* long mention text: four lines, then "Show more" */
+.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.ask { color: var(--dim, var(--accent)); }
+.extra { margin-top: 4px; color: var(--ink-2); font-size: 0.8125rem; overflow-wrap: anywhere; }
+/* time and actions on one line, flush right: "14:19 · Open · Follow up" */
+.at { text-align: right; color: var(--ink-2); }
+.at .when, .at a { white-space: nowrap; }
+.at button.link { padding-block: 0; }
+.panel { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule); }
 .panel .lab { display: block; margin-bottom: 6px; font-family: var(--ui); font-weight: 600; }
 .panel .opt { margin-top: 10px; }
 .btns { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
@@ -1369,33 +1387,42 @@ h2 span { font-weight: 400; color: var(--ink-2); }
 code.cmd { padding: 1px 4px; border-radius: 3px; background: var(--band); font: 0.8125rem var(--mono); }
 /* where a follow-up's source link lands: outlined for a moment (static, so reduced motion keeps it) */
 .jump { outline: 2px solid var(--accent); outline-offset: -2px; }
-@media (width <= 1000px) { .row { grid-template-columns: 120px 160px minmax(0, 1fr) 130px; } }
-@media (width <= 1000px) { .row.tri { grid-template-columns: 24px 120px 160px minmax(0, 1fr) 130px; } }
-@media (width <= 640px) {
-  .row { grid-template-columns: minmax(0, 1fr) auto; }
-  .row .src, .row .body { grid-column: 1 / -1; }
-  .row .at { grid-row: 1; grid-column: 2; }
-  .at a { display: inline; margin-left: 10px; }
-  .row.tri { grid-template-columns: 24px minmax(0, 1fr) auto; }
-  .row.tri .at { grid-column: 3; }
-  .at button { display: inline; margin-left: 10px; }
+@media (width <= 1000px) { .row { grid-template-columns: 24px 110px 130px minmax(0, 1fr) 190px; } }
+@media (width <= 640px) {  /* stacked record: sender and time, source and actions, then the text */
+  .row { grid-template-columns: 24px minmax(0, 1fr) auto; gap: 2px 12px; }
+  .row .tick { grid-area: 1 / 1; }
+  .row .who { grid-area: 1 / 2; }
+  .row .src { grid-area: 2 / 2; align-self: center; }
+  .row .body { grid-area: 3 / 1 / auto / -1; }
+  .at { display: contents; }
+  .at .when { grid-area: 1 / 3; }
+  .acts { grid-area: 2 / 3; }
+  .acts > .sep:first-child { display: none; }
+  .acts a, .at button.link { display: inline-block; padding-block: 8px; }
 }
 
-/* bot replies: pages, not cards */
+/* bot replies and follow-up threads: pages, not cards */
 .run { padding: 18px var(--pad); border-bottom: 1px solid var(--rule); }
 .run-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; }
 .run-head .tick { align-self: center; padding: 0; }
 .run-head button.link { margin-left: auto; }
-.run.done > .run-head .who, .run.done > .reply, .run.done > .txt { color: var(--ink-2); }
-.run > .txt { margin-top: 8px; }
-.reply { margin: 8px 0 0; }
-.reply > * { margin: 0; }
-.reply > * + * { margin-top: 0.75em; }
+.reply { margin-top: 8px; }
 .reply ul, .reply ol { padding-left: 1.4em; white-space: normal; }
-.reply code { padding: 0 3px; border-radius: 3px; background: var(--band); font: 0.9375rem var(--mono); }
+.run > .panel { margin-top: 16px; }
+/* follow-up turns read as a conversation: the question in the UI sans, the answer in the serif;
+   a hairline between turns with more space above it than below */
+.turn { margin-top: 8px; }
+.turn + .turn { margin-top: 22px; padding-top: 10px; border-top: 1px solid var(--rule); }
+.q { font-weight: 600; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.q.quiet { font-weight: 400; color: var(--ink-2); }
 details { margin-top: 8px; }
-summary { display: inline-block; padding: 6px 0; color: var(--accent); cursor: pointer;
-          list-style-position: inside; }
+/* the disclosure marker is drawn (a border triangle that turns when open), not a glyph */
+summary { display: inline-block; padding: 6px 0; color: var(--ink-2); cursor: pointer; list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: ""; display: inline-block; margin-right: 8px; border-style: solid;
+                  border-width: 4px 0 4px 6px; border-color: transparent transparent transparent currentColor;
+                  transition: transform 150ms ease-out; }
+details[open] > summary::before { transform: rotate(90deg); }
 summary:hover { text-decoration: underline; text-underline-offset: 3px; }
 .run details .row { padding-inline: 0; border-bottom: 0; border-top: 1px solid var(--rule); }
 .run details .row:hover, .run details .row:focus-within { background: none; }
@@ -1425,7 +1452,7 @@ tbody tr:hover { background: var(--wash); }
 .skel i:nth-of-type(3) { width: 55%; margin-bottom: 0; }
 @keyframes wait { from { opacity: 1; } to { opacity: 0.45; } }
 @media (prefers-reduced-motion: reduce) {
-  *, .progress i { transition: none !important; }
+  *, *::before, .progress i { transition: none !important; }
   .skel i { animation: none; }
 }
 [hidden] { display: none !important; }
@@ -1446,47 +1473,53 @@ tbody tr:hover { background: var(--wash); }
     <button role="tab" id="tab-activity" aria-controls="panel-activity">Activity <span class="count num" id="count-activity"></span></button>
     <button role="tab" id="tab-reviews" aria-controls="panel-reviews">Reviews <span class="count num" id="count-reviews"></span></button>
   </div>
-  <span class="quiet small num" id="updated" aria-live="off">loading…</span>
+  <span class="quiet small num" id="updated" aria-live="off">Loading…</span>
 </div>
 
 <section role="tabpanel" id="panel-notifications" aria-labelledby="tab-notifications" tabindex="0">
   <div class="tools">
-    <label>Window
-      <select id="win">
-        <option value="1">Last hour</option><option value="24">Last 24 hours</option>
-        <option value="168" selected>Last 7 days</option><option value="720">Last 30 days</option>
-      </select>
-    </label>
-    <label><input type="checkbox" class="today"> Today only</label>
+    <div class="filters">
+      <label>Window
+        <select id="win">
+          <option value="1">Last hour</option><option value="24">Last 24 hours</option>
+          <option value="168" selected>Last 7 days</option><option value="720">Last 30 days</option>
+        </select>
+      </label>
+      <label><input type="checkbox" class="today"> Today only</label>
+    </div>
     <button type="button" id="live">Fetch live from Slack</button>
-    <span class="quiet">Mentions the bot was given. A live fetch asks Slack directly.</span>
   </div>
+  <p class="hint">Mentions the bot was given. A live fetch asks Slack directly.</p>
   <pre id="live-out" hidden></pre>
   <div id="mentions"><div class="skel" role="status"><span class="vh">Loading mentions…</span><i></i><i></i><i></i></div></div>
 </section>
 
 <section role="tabpanel" id="panel-replies" aria-labelledby="tab-replies" tabindex="0" hidden>
   <div class="tools">
-    <input type="search" id="q" placeholder="Search replies and mentions" aria-label="Search replies and mentions">
-    <label><input type="checkbox" id="silent"> Show silent runs</label>
-    <label><input type="checkbox" id="hidedone"> Hide done</label>
-    <label><input type="checkbox" class="today"> Today only</label>
+    <div class="filters">
+      <input type="search" id="q" placeholder="Search replies and mentions" aria-label="Search replies and mentions">
+      <label><input type="checkbox" id="silent"> Show silent runs</label>
+      <label><input type="checkbox" id="hidedone"> Hide done</label>
+      <label><input type="checkbox" class="today"> Today only</label>
+    </div>
   </div>
   <div id="replies"><div class="skel" role="status"><span class="vh">Loading replies…</span><i></i><i></i><i></i></div></div>
 </section>
 
 <section role="tabpanel" id="panel-followups" aria-labelledby="tab-followups" tabindex="0" hidden>
   <div class="tools">
-    <label><input type="checkbox" id="hidedone-f"> Hide done</label>
-    <label><input type="checkbox" class="today"> Today only</label>
-    <span class="quiet">What you asked and the agent sessions you started, newest first. The count is what is not done.</span>
+    <div class="filters">
+      <label><input type="checkbox" id="hidedone-f"> Hide done</label>
+      <label><input type="checkbox" class="today"> Today only</label>
+    </div>
   </div>
+  <p class="hint">What you asked and the agent sessions you started, newest first. The count is what is not done.</p>
   <div id="followups"><div class="skel" role="status"><span class="vh">Loading follow-ups…</span><i></i><i></i><i></i></div></div>
 </section>
 
 <section role="tabpanel" id="panel-activity" aria-labelledby="tab-activity" tabindex="0" hidden>
   <dl class="counts num" id="counts"></dl>
-  <div class="tools"><label><input type="checkbox" id="erronly"> Errors only</label></div>
+  <div class="tools"><div class="filters"><label><input type="checkbox" id="erronly"> Errors only</label></div></div>
   <div id="activity"><div class="skel" role="status"><span class="vh">Loading activity…</span><i></i><i></i><i></i></div></div>
 </section>
 
@@ -1512,11 +1545,12 @@ let todayOnly = false;
 try { todayOnly = localStorage.getItem('smw-today') === '1'; } catch (e) { /* no storage: off */ }
 const midnight = () => new Date().setHours(0, 0, 0, 0);  // the browser's local day
 const isToday = v => (v instanceof Date ? +v : Date.parse(v)) >= midnight();
-// Triage state that must survive a repaint and the 30 s refresh: open follow-up panels (by DOM id:
-// a mention shows on both tabs), textarea drafts, sources with the thread box unticked and sources
-// with a follow-up being sent (by triage key), open folds; uids gives DOM ids for keys.
-const openPanels = new Set(), drafts = new Map(), noThread = new Set(), busy = new Set(), openFolds = new Set(),
-  uids = new Map();
+// Triage state that must survive a repaint and the 30 s refresh: open follow-up panels and mention
+// texts shown in full (by DOM id: a mention shows on both tabs), textarea drafts, sources with the
+// thread box unticked and sources with a follow-up being sent (by triage key), open folds; uids
+// gives DOM ids for keys.
+const openPanels = new Set(), openTexts = new Set(), drafts = new Map(), noThread = new Set(), busy = new Set(),
+  openFolds = new Set(), uids = new Map();
 let mentionItems = null, replyData = null, followData = null;
 let agent = {configured: false, label: ''}, asker = {configured: false, label: ''};
 
@@ -1537,6 +1571,17 @@ function when(v, timeOnlyToday) {
   return DAY.format(d).replace(',', '') + (d.getFullYear() === now.getFullYear() ? '' : ' ' + d.getFullYear())
     + ', ' + HM.format(d);
 }
+// The date label of every row, run, follow-up and turn: "14:19" today, "Yesterday 14:19", else
+// "Mon 30 Nov, 14:19". The full date and time stay in the title.
+function stamp(v) {
+  const d = v instanceof Date ? v : new Date(v || NaN);
+  if (isNaN(d)) return el('span', {class: 'when'}, String(v || '-'));
+  const days = Math.round((midnight() - new Date(d).setHours(0, 0, 0, 0)) / 86400000);
+  return el('time', {class: 'when', datetime: d.toISOString(), title: when(d)},
+    days === 0 ? HM.format(d) : days === 1 ? 'Yesterday ' + HM.format(d) : when(d));
+}
+const sep = () => el('span', {class: 'sep', 'aria-hidden': 'true'}, ' \u00b7 ');
+const plural = (k, word) => k + ' ' + word + (k === 1 ? '' : 's');
 async function api(path, opts) {
   const r = await fetch(path, opts);
   const data = await r.json().catch(() => ({}));
@@ -1554,6 +1599,14 @@ function paint(id, key, build) {
   if (shown[id] === key) return;
   shown[id] = key;
   $(id).replaceChildren(...[].concat(build()));
+  fit();
+}
+// "Show more" shows only where the four-line clamp really cuts a text (a hidden tab or a closed
+// <details> has no height: its texts are measured when it opens).
+function fit() {
+  for (const t of document.querySelectorAll('.txt.clamp')) {
+    if (t.clientHeight) t.nextSibling.hidden = t.scrollHeight <= t.clientHeight + 1;
+  }
 }
 function fail(id, what, e) {
   shown[id] = null;
@@ -1642,10 +1695,10 @@ async function loadStatus(force) {
     if (JSON.stringify([a, q]) !== JSON.stringify([agent, asker])) { agent = a; asker = q; repaint(); }
     paint('jobs', JSON.stringify(s.jobs), () => s.jobs.length ? s.jobs.map(jobRow) : empty(
       'No slack-mention cron job found. Create one (see SKILL.md) or start the dashboard with --job <id>.'));
-    $('updated').textContent = 'Updated ' + HM.format(new Date());
+    $('updated').textContent = 'Page refreshed ' + HM.format(new Date());
   } catch (e) {
     fail('jobs', 'bot status', e);
-    $('updated').textContent = 'Update failed ' + HM.format(new Date());
+    $('updated').textContent = 'Page refresh failed ' + HM.format(new Date());
   }
   tick();
 }
@@ -1768,9 +1821,10 @@ function linkTo(key, text, label) {
   b.addEventListener('click', () => jumpTo(key));
   return b;
 }
+const DEFAULT_Q = 'Default instruction: work out what is being asked';
 function recentItem(f) {
-  const q = f.question || '(default instruction)';
-  return el('li', null, el('span', {class: 'num'}, when(f.at)), ' \u00b7 ', statusWord(f), ' \u00b7 ',
+  const q = f.question || DEFAULT_Q;
+  return el('li', null, el('span', {class: 'num'}, stamp(f.at)), ' \u00b7 ', statusWord(f), ' \u00b7 ',
     q.length > 80 ? q.slice(0, 79) + '\u2026' : q, ' \u00b7 ',
     linkTo(f.key, 'Open in Follow-ups', 'Open in Follow-ups: ' + q.slice(0, 60)));
 }
@@ -1829,25 +1883,51 @@ function controls(id, items, label, okMsg, target) {
   });
   return {tick: el('label', {class: 'tick'}, cb), more, panel: open ? panel(id, target || keys) : null};
 }
+// Slack message text as DOM nodes: ``` fences become mono blocks on the band tint, blank lines
+// (any number) one paragraph break; links and `code` come from inline().
+function slack(text) {
+  return String(text).split('```').flatMap((part, i) => i % 2
+    ? (part.trim() ? [el('pre', null, part.replace(/^\s*\n|\s+$/g, ''))] : [])
+    : part.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean).map(p => el('p', null, ...inline(p))));
+}
+// A mention's text, clamped to four lines until "Show more"; fit() hides the button on short texts.
+function mentionText(id, text) {
+  const open = openTexts.has(id);
+  const txt = el('div', {class: 'txt' + (open ? '' : ' clamp'), id: 'tx-' + id}, ...slack(text || '(no text)'));
+  const b = el('button', {type: 'button', class: 'link', id: 'sm-' + id, 'aria-controls': 'tx-' + id,
+    'aria-expanded': String(open)}, open ? 'Show less' : 'Show more');
+  b.hidden = !open;
+  b.addEventListener('click', () => {
+    const now = !openTexts.delete(id);
+    if (now) openTexts.add(id);
+    txt.classList.toggle('clamp', !now);
+    b.setAttribute('aria-expanded', String(now));
+    b.textContent = now ? 'Show less' : 'Show more';
+  });
+  return [txt, b];
+}
 // scope: 'n' on Notifications, the run's id prefix inside a bot reply (same keys, distinct DOM ids).
-function mentionRow(g, scope) {
-  const m = g[0], n = g.length, label = m.sender + ', ' + at(m.at);
+// plain: no "Asks you" marker (the row sits under the "Asks you" heading).
+function mentionRow(g, scope, plain) {
+  const m = g[0], n = g.length, label = m.sender + ', ' + at(m.at), id = scope + uid(m.key);
   const reacted = (g.find(x => x.reacted) || m).reacted, review = (g.find(x => x.review) || m).review;
   const links = g.filter(x => typeof x.permalink === 'string' && x.permalink.startsWith('https://'));
-  const c = controls(scope + uid(m.key), g, label, scope === 'n' ? MOVED : MARKED);
-  return el('article', {class: 'row tri' + (isDone(g) ? ' done' : ''), id: 'm-' + (scope === 'n' ? '' : scope) + uid(m.key)},
+  const c = controls(id, g, label, scope === 'n' ? MOVED : MARKED);
+  return el('article', {class: 'row' + (isDone(g) ? ' done' : ''), id: 'm-' + (scope === 'n' ? '' : scope) + uid(m.key)},
     c.tick,
     el('span', {class: 'who'}, m.sender), el('span', {class: 'src'}, m.channel),
     el('div', {class: 'body'},
-      el('p', {class: 'txt'}, asksYou(g) ? el('span', {class: 'ask caps'}, 'Asks you') : null, m.text || '(no text)'),
+      asksYou(g) && !plain ? el('p', {class: 'ask caps'}, 'Asks you') : null,
+      ...mentionText(id, m.text),
       n > 1 ? el('p', {class: 'extra'}, n === 2 ? 'sent twice' : 'sent ' + n + ' times') : null,
-      reacted ? el('p', {class: 'extra'}, 'Reacted: ' + reacted) : null,
+      reacted ? el('p', {class: 'extra'}, 'Reacted: ' + reacted.replace(/:([\w+-]+):/g, '$1')) : null,
       review ? el('p', {class: 'extra mono'}, 'review: ' + review) : null,
       c.panel),
-    el('span', {class: 'at num'}, at(m.at), ...links.map((x, i) => el('a', {href: x.permalink,
-      target: '_blank', rel: 'noopener noreferrer', 'aria-label': 'Open in Slack: ' + label
-      + (links.length > 1 ? ' (' + (i + 1) + ' of ' + links.length + ')' : '')},
-      links.length > 1 ? 'Open ' + (i + 1) : 'Open')), c.more));
+    el('span', {class: 'at num'}, stamp(atDate(m.at) || m.at), el('span', {class: 'acts'},
+      ...links.flatMap((x, i) => [sep(), el('a', {href: x.permalink,
+        target: '_blank', rel: 'noopener noreferrer', 'aria-label': 'Open in Slack: ' + label
+        + (links.length > 1 ? ' (' + (i + 1) + ' of ' + links.length + ')' : '')},
+        links.length > 1 ? 'Open ' + (i + 1) : 'Open')]), sep(), c.more)));
 }
 // Newest first in each group: "Follow up" (flagged, not done), what asks the owner something, the
 // rest; bare "(no comment)" pings fold into one quiet line, dealt-with rows into "Done (n)".
@@ -1858,7 +1938,7 @@ function mentionGroups(items) {
   const fold = (name, text, gs) => {
     const d = el('details', {class: 'fold'}, el('summary', null, text), ...gs.map(row));
     d.open = openFolds.has(name);
-    d.addEventListener('toggle', () => d.open ? openFolds.add(name) : openFolds.delete(name));
+    d.addEventListener('toggle', () => { if (d.open) openFolds.add(name); else openFolds.delete(name); fit(); });
     return d;
   };
   const groups = collapse(items).sort((a, b) => (b[0].at || '').slice(4).localeCompare((a[0].at || '').slice(4)));
@@ -1868,7 +1948,7 @@ function mentionGroups(items) {
   const bare = rest.filter(g => g[0].text === '(no comment)'), other = rest.filter(g => g[0].text !== '(no comment)');
   const out = follow.length ? [head('Follow up', follow), ...follow.map(row)] : [];
   out.push(head('Asks you', ask));
-  out.push(...(ask.length ? ask.map(row) : [empty('Nothing is asking you in this window.')]));
+  out.push(...(ask.length ? ask.map(g => mentionRow(g, 'n', true)) : [empty('Nothing is asking you in this window.')]));
   if (rest.length) out.push(head('Everything else', rest), ...other.map(row));
   if (bare.length) {
     const n = sum(bare);
@@ -1881,7 +1961,7 @@ function paintMentions() {
   if (!mentionItems) return;
   count('notifications', mentionItems.length);
   const items = todayOnly ? mentionItems.filter(m => { const d = atDate(m.at); return d && isToday(d); }) : mentionItems;
-  keepFocus('mentions', () => paint('mentions', JSON.stringify([items, todayOnly, agent, asker, followData, [...openPanels], [...busy]]),
+  keepFocus('mentions', () => paint('mentions', JSON.stringify([items, todayOnly, midnight(), agent, asker, followData, [...openPanels], [...busy]]),
     () => items.length ? mentionGroups(items)
       : todayOnly ? empty('Nothing today yet.')
       : empty('No mentions reached the bot in this window (' + $('win').selectedOptions[0].textContent.toLowerCase()
@@ -1918,12 +1998,12 @@ const looksFailed = s => /fail(ed|ure)|error|traceback|exception/i.test((s || ''
 // markup): blank-line paragraphs, "- "/"* "/"1. " lists, `code`, **bold**, bare https:// links. A
 // leading "[CRON_FAILURE]"-style tag is dropped (looksFailed already flags it). Anything else is text.
 function inline(s) {
-  const out = [], re = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|(https:\/\/[^\s<>()|]*[^\s<>()|.,;:!?'"])/g;
+  const out = [], link = (href, text) => el('a', {href, target: '_blank', rel: 'noopener noreferrer'}, text);
+  const re = /<(https:\/\/[^|>\s]+)(?:\|([^>\n]*))?>|`([^`\n]+)`|\*\*([^*\n]+)\*\*|(https:\/\/[^\s<>()|]*[^\s<>()|.,;:!?'"])/g;
   let i = 0, m;
   while ((m = re.exec(s))) {
-    out.push(s.slice(i, m.index), m[1] !== undefined ? el('code', null, m[1])
-      : m[2] !== undefined ? el('strong', null, m[2])
-      : el('a', {href: m[3], target: '_blank', rel: 'noopener noreferrer'}, m[3]));
+    out.push(s.slice(i, m.index), m[1] ? link(m[1], m[2] || m[1]) : m[3] !== undefined ? el('code', null, m[3])
+      : m[4] !== undefined ? el('strong', null, m[4]) : link(m[5], m[5]));
     i = re.lastIndex;
   }
   out.push(s.slice(i));
@@ -1958,12 +2038,17 @@ function markdown(text) {
 function runCard(r) {
   const n = r.mentions.length, id = 'r' + uid(r.key);
   const c = controls(id, [r], 'bot reply, ' + when(r.started_at), MARKED);
-  const d = el('details', null, el('summary', null, n + (n === 1 ? ' mention' : ' mentions') + ' in this run'),
+  const who = [...new Set(r.mentions.map(m => m.sender))];
+  const d = el('details', null, el('summary', null, plural(n, 'mention') + ': '
+    + who.slice(0, 4).join(', ') + (who.length > 4 ? ' and ' + (who.length - 4) + ' more' : '')),
     ...collapse(r.mentions).map(g => mentionRow(g, id + '-')));
   d.open = openRuns.has(r.session_id);
-  d.addEventListener('toggle', () => d.open ? openRuns.add(r.session_id) : openRuns.delete(r.session_id));
+  d.addEventListener('toggle', () => {
+    if (d.open) openRuns.add(r.session_id); else openRuns.delete(r.session_id);
+    fit();
+  });
   return el('article', {class: 'run' + (tri(r).done ? ' done' : ''), id: 'run-' + uid(r.key)},
-    el('div', {class: 'run-head'}, c.tick, el('span', {class: 'who num'}, when(r.started_at)),
+    el('div', {class: 'run-head'}, c.tick, el('span', {class: 'who num'}, stamp(r.started_at)),
       el('span', {class: 'quiet'}, r.model || 'model unknown'),
       r.silent ? el('span', {class: 'caps quiet'}, 'Silent') : null,
       looksFailed(r.reply) ? el('span', {class: 'caps err'}, 'Error') : null, c.more),
@@ -1977,12 +2062,14 @@ function paintReplies() {
   const d = replyData, silent = $('silent').checked, hide = $('hidedone').checked;
   const base = todayOnly ? d.items.filter(r => isToday(r.started_at)) : d.items;
   const items = base.filter(r => (silent || !r.silent) && !(hide && tri(r).done));
-  keepFocus('replies', () => paint('replies', JSON.stringify([d, silent, hide, todayOnly && midnight(), agent, asker, followData, [...openPanels], [...busy]]), () => {
+  keepFocus('replies', () => paint('replies', JSON.stringify([d, silent, hide, todayOnly, midnight(), agent, asker, followData, [...openPanels], [...busy]]), () => {
     if (!d.total) return empty(d.q ? 'No run matches "' + d.q + '".' : 'The bot has not replied yet: no cron run has woken the model.');
     const nSilent = silent ? 0 : base.filter(r => r.silent).length, nDone = base.length - items.length - nSilent;
-    const hidden = [todayOnly && 'today only', nSilent && nSilent + ' silent hidden', nDone && nDone + ' done hidden'].filter(Boolean).join(', ');
-    const note = el('p', {class: 'note num'}, 'Showing ' + items.length + ' of ' + d.total + ' runs'
-      + (hidden ? ' (' + hidden + ')' : '') + '.');
+    const nOlder = d.total - d.items.length;
+    const why = [todayOnly && 'today only', nSilent && nSilent + ' silent hidden', nDone && nDone + ' done hidden',
+      nOlder && nOlder + ' older not loaded'].filter(Boolean).join(', ');
+    const note = el('p', {class: 'hint num'}, items.length === d.total ? plural(d.total, 'run') + '.'
+      : items.length + ' of ' + plural(d.total, 'run') + (why ? ': ' + why : '') + '.');
     const more = el('button', {type: 'button'}, 'Show older runs');
     more.addEventListener('click', () => { replyLimit += 50; loadReplies(true); });
     return [note, ...(items.length || !todayOnly ? items.map(runCard) : [empty('Nothing today yet.')]),
@@ -2032,15 +2119,20 @@ function fuThreads(items) {
   }
   return {byId, threads: [...threads.values()]};
 }
-function fuTurn(f, mixed) {
-  const x = f.context, n = (k, word) => k + ' ' + word + (k === 1 ? '' : 's');
-  const ctx = !x ? '' : x.thread === null ? x.note
-    : 'thread: ' + n(x.thread, 'message') + ', ' + n(x.images, 'image') + (x.note ? ' \u00b7 ' + x.note : '');
+// What Slack context went along with a follow-up, as one line ('' when nothing is known yet).
+function ctxOf(f) {
+  const x = f.context;
+  return !x ? '' : x.thread === null ? x.note || ''
+    : 'thread: ' + plural(x.thread, 'message') + ', ' + plural(x.images, 'image') + (x.note ? ' \u00b7 ' + x.note : '');
+}
+// One turn. head: its own "14:22 · answered" line (threads of several turns; a single turn has it
+// in the thread head). ctx: its own context line (when the turns of the thread differ in it).
+function fuTurn(f, head, mixed, ctx) {
   return el('div', {class: 'turn', id: 'fup-' + f.id},
-    el('p', {class: 'extra'}, el('span', {class: 'num'}, when(f.at)), ' \u00b7 ', statusWord(f),
-      mixed ? ' \u00b7 ' + (f.mode === 'ask' ? 'Ask' : 'Agent') : null),
-    el('p', {class: 'txt'}, f.question || '(default instruction)'),
-    ctx ? el('p', {class: 'extra'}, ctx) : null,
+    head ? el('p', {class: 'extra num'}, stamp(f.at), ' \u00b7 ' + statusOf(f)
+      + (mixed ? ' \u00b7 ' + (f.mode === 'ask' ? 'Ask' : 'Agent') : '')) : null,
+    el('p', {class: f.question ? 'q' : 'q quiet'}, f.question || DEFAULT_Q),
+    ctx ? el('p', {class: 'extra'}, ctxOf(f)) : null,
     f.status === 'failed' && f.message ? el('p', {class: 'extra err'}, f.message) : null,
     f.answer ? el('div', {class: 'reply'}, ...markdown(f.answer)) : null);
 }
@@ -2051,17 +2143,19 @@ function fuThread(turns, byId) {
   const root = rootOf(oldest, byId);
   const ask = turns.some(f => f.mode === 'ask'), agentTurn = turns.some(f => f.mode !== 'ask');
   const session = (turns.find(f => f.session) || {}).session, resume = (turns.find(f => f.resume) || {}).resume;
+  const ctxs = [...new Set(turns.map(ctxOf))], many = turns.length > 1;
   const label = root.source_label || 'its source';
   return el('article', {class: 'run' + (isDone(turns) ? ' done' : ''), id: 'fth-' + oldest.id},
     el('div', {class: 'run-head'}, c.tick,
       el('span', {class: 'caps ' + (ask && !agentTurn ? 'ask' : 'quiet')}, ask && agentTurn ? 'Mixed' : ask ? 'Ask' : 'Agent'),
-      el('span', {class: 'who num'}, when(newest.at)),
+      el('span', {class: 'who num'}, stamp(newest.at)),
       statusWord({running: turns.some(f => f.running), status: newest.status}),
       turns.length > 1 ? el('span', {class: 'quiet num'}, turns.length + ' turns') : null, c.more),
-    el('p', {class: 'extra'}, 'From ', linkTo(root.source_key, label, 'Go to the source: ' + label)),
-    session ? el('p', {class: 'extra'}, 'Session ', el('span', {class: 'mono'}, session)) : null,
+    el('p', {class: 'extra from'}, 'From ', linkTo(root.source_key, label, 'Go to the source: ' + label),
+      ctxs.length === 1 && ctxs[0] ? ' \u00b7 ' + ctxs[0] : null),
+    session && !resume ? el('p', {class: 'extra'}, 'Session ', el('span', {class: 'mono'}, session)) : null,
     resume ? resumeLine(resume) : null,
-    ...[...turns].reverse().map(f => fuTurn(f, ask && agentTurn)),
+    ...[...turns].reverse().map(f => fuTurn(f, many, ask && agentTurn, ctxs.length > 1)),
     c.panel);
 }
 function paintFollowups() {
@@ -2069,7 +2163,7 @@ function paintFollowups() {
   const all = followData.items, hide = $('hidedone-f').checked, {byId, threads} = fuThreads(all);
   const shown = threads.filter(t => !(hide && isDone(t)) && (!todayOnly || t.some(f => isToday(f.at))));
   count('followups', threads.filter(t => !isDone(t)).length);
-  keepFocus('followups', () => paint('followups', JSON.stringify([all, hide, todayOnly && midnight(), agent, asker, [...openPanels], [...busy]]),
+  keepFocus('followups', () => paint('followups', JSON.stringify([all, hide, todayOnly, midnight(), agent, asker, [...openPanels], [...busy]]),
     () => !all.length ? empty('No follow-ups yet. "Follow up" on a notification or a bot reply starts one.')
       : shown.length ? shown.map(t => fuThread(t, byId)) : empty(todayOnly ? 'Nothing today yet.' : 'Every follow-up is done.')));
 }
@@ -2168,6 +2262,7 @@ for (const c of document.querySelectorAll('.today')) {
   c.addEventListener('change', () => setToday(c.checked));
 }
 $('erronly').addEventListener('change', loadActivity);
+addEventListener('resize', fit);
 let typing;
 $('q').addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(loadReplies, 250); });
 

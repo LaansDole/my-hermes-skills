@@ -2,6 +2,35 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:` in SKILL.md and add a matching section; the release workflow publishes it.
 
+## [2.13.1] - 2026-12-01
+
+### Changed
+- Dashboard: a done bot reply, notification or follow-up thread recedes as a whole (head, body,
+  question, source link and status words in the secondary ink).
+- Dashboard: a notification row has its time and actions on one line ("14:19 · Open · Follow
+  up"). Dates are relative everywhere: "14:19" today, "Yesterday 14:19", else "Mon 30 Nov, 14:19";
+  the full date is in the tooltip.
+- Dashboard: mention text renders Slack links (`<url|label>`, `<url>`, bare https URLs), inline
+  code and code fences, collapses runs of blank lines, and is cut to four lines with a "Show
+  more" / "Show less" button. "Reacted: :eyes:" reads "Reacted: eyes". Bot replies render
+  `<url|label>` links too.
+- Dashboard: the "Asks you" marker sits on its own line above the text and is left out under the
+  "Asks you" heading.
+- Dashboard: filters sit left and the tab's action right; the helper sentence is a small line
+  under the row. The Bot replies note reads "4 of 6 runs: 1 silent hidden, 1 done hidden." and
+  counts runs that are not loaded yet.
+- Dashboard: a run's mentions line names the senders ("2 mentions: Bob, Eve") and has a
+  drawn disclosure marker, like the "Done (n)" fold.
+- Dashboard: follow-up threads read as a conversation: each turn of a longer thread starts with
+  "14:22 · answered", the question is in the UI sans, the answer in the serif. The Slack context
+  line shows once per thread when all turns share it. The separate "Session" line is gone when
+  a resume command (which holds the id) exists. An empty question reads "Default instruction:
+  work out what is being asked".
+- Dashboard: "Updated 14:26" is now "Page refreshed 14:26".
+
+### Fixed
+- Dashboard: a long model name, sender or command could widen the page past the viewport.
+
 ## [2.13.0] - 2026-12-01
 
 ### Added

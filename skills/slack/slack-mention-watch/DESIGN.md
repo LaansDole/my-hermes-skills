@@ -148,6 +148,9 @@ goes one small step lighter, because a bigger step falls below 4.5:1.
   headings, 1rem reading text, and the 1.375rem/600 state sentence, which is the largest text on
   the page.
 - Rank comes from weight and case rather than size. Times and counts use tabular numerals.
+- Dates in rows, runs, follow-ups and turns are relative: "14:19" today, "Yesterday 14:19", else
+  "Mon 30 Nov, 14:19". The full date and time are in the title. Header sentences and the Activity
+  table keep full dates.
 - No webfonts or external assets: the page is served by a stdlib script under a nonce CSP.
 
 ## Layout
@@ -155,9 +158,11 @@ goes one small step lighter, because a bigger step falls below 4.5:1.
 - Full width. There are no max-width or reading-measure caps on containers or prose, by the
   owner's rule.
 - Side padding is 48px on desktop and 16px at 640px or narrower.
-- At 640px or narrower, list rows reflow into stacked records (sender and time, then source, then
-  text). Header actions wrap below the state sentence, and the tab strip scrolls sideways.
-- Nothing scrolls horizontally at 390px.
+- At 640px or narrower, list rows reflow into stacked records (sender and time, then source and
+  actions, then text). Header actions wrap below the state sentence, and the tab strip scrolls
+  sideways.
+- Nothing scrolls horizontally at any width: `overflow-wrap: anywhere` is set on the body, so a
+  long name, model or command wraps.
 
 ## Components
 
@@ -174,38 +179,61 @@ goes one small step lighter, because a bigger step falls below 4.5:1.
   even near 0% or 100%. Labels: "Paused ..." on the left, time left in the centre, "Resumes ..." on
   the right (the centre label moves to its own row on mobile). The rule is hidden while running or
   when no resume is scheduled.
-- **Tabs:** Notifications, Bot replies, Follow-ups, Activity, Reviews, each with a count. They follow the
-  ARIA tablist pattern, work from the keyboard, and keep their state in the URL hash. The active
-  tab is ink at weight 600 with a 2px ink underline. On mobile, tabs have 10px horizontal padding
-  so the focus ring clears the label.
+- **Tabs:** Notifications, Bot replies, Follow-ups, Activity, Reviews, each with a count in ink-2
+  tabular numerals. They follow the ARIA tablist pattern, work from the keyboard, and keep their
+  state in the URL hash. The active tab is ink at weight 600 with a 2px ink underline. On mobile,
+  tabs have 10px horizontal padding so the focus ring clears the label. "Page refreshed HH:MM"
+  sits at the right of the strip (the header's "Last check" is the bot's, not the page's).
+- **Filter row** (one per tab): filters on the left, the tab's action ("Fetch live from Slack")
+  on the right, all 36px high (44px on mobile). One small ink-2 line under the row carries the
+  helper sentence or, on Bot replies, the count note ("4 of 6 runs: 1 silent hidden, 1 done
+  hidden.").
 - **Notifications:** groups in this order, each newest first under a plain h3 heading with a
   count: "Follow up" (only when something has an open follow-up), "Asks you", "Everything else". There are
   no eyebrow labels. Rows use fixed columns: a native checkbox ("Dealt with", accent colour),
-  sender (600), source (ink-2), text (serif), and time flush right with an Open link and a
-  "Follow up" text button. Identical messages from the same minute collapse into one row with a
-  "sent twice" note (Open 1 / Open 2). "(no comment)" rows fold into one `<details>` line, and
-  dealt-with rows into a second one, "Done (n)", at the end. Done rows drop to ink-2 and are
-  never struck through.
+  sender (600), source (ink-2), text (serif), and one right-aligned line "14:19 · Open · Follow
+  up" (time in ink-2, ink-2 separators, a link and a text button). The "Asks you" caps marker
+  sits on its own line above the text and is left out under the "Asks you" heading. Identical
+  messages from the same minute collapse into one row with a "sent twice" note (Open 1 / Open 2).
+  "(no comment)" rows fold into one `<details>` line, and dealt-with rows into a second one,
+  "Done (n)", at the end. Done rows drop to ink-2 as a whole (sender, text, links, markers) and
+  are never struck through.
+- **Mention text:** built from DOM nodes. Slack `<url|label>` and `<url>` links and bare https
+  URLs become underlined links, `code` sits on the band tint, a ``` fence becomes a mono block on
+  the band tint, and any run of blank lines is one paragraph break. Text is clamped to four
+  lines; a "Show more" / "Show less" text button (aria-expanded) shows only when the clamp cuts
+  something, and its state survives the refresh. Bot replies and follow-up answers are never
+  clamped. "Reacted:" names the reaction without colons and without an emoji.
+- **Disclosure:** every `<summary>` is ink-2 with a drawn marker, a 6px border triangle that
+  turns 90 degrees when open. It is never a glyph.
 - **Follow-up panel:** opens inline under the row text, set off by one hairline; the same panel
   everywhere. A "Your follow-up" label over a full-width text field, an "Include Slack thread
   and images" checkbox, then two buttons: "Ask" (outline in the accent colour, weight 600) and
   "Send to agent" (the filled primary; the one filled control of the panel). One quiet line
   says what each does. The row's last 3 follow-ups follow as hairline-separated lines: time, a
   status word, the question, an "Open in Follow-ups" text button.
-- **Follow-ups:** cards like bot replies. Head line: "Dealt with" checkbox, an ASK / AGENT caps
-  word, time, a status word (running in ink-2, answered / started in ok, failed in err) and a
-  "Follow up" text button flush right. Then the question (serif), a quiet line with the source
-  link and the context ("thread: 6 messages, 2 images"), and the result: the answer as light
-  markdown, or the session id and the resume command in mono on the band tint with a Copy text
-  button, then the final report. The source link switches tab, scrolls to the source (smooth
-  unless reduced motion is asked for) and gives it a static 2px accent outline for 2 s.
+- **Follow-ups:** threads laid out like bot replies. Head line: "Dealt with" checkbox, an ASK /
+  AGENT / MIXED caps word, time, a status word (running in ink-2, answered / started in ok,
+  failed in err), the turn count and a "Follow up" text button flush right. Then one quiet line
+  with the underlined source link and, when every turn had the same, the context ("thread: 6
+  messages, 2 images"); then the resume command in mono on the band tint with a Copy text
+  button (a "Session" line only when there is no resume command). Turns read as a conversation,
+  oldest first: in a thread of several turns each starts with a small ink-2 line "14:22 ·
+  answered"; the question is the UI sans at weight 600 (the user's words), the answer or final
+  report the reading serif from light markdown. An empty question reads "Default instruction:
+  work out what is being asked" in ink-2 regular. A hairline separates turns, with 22px above
+  and 10px below; the head-to-first-turn gap is 8px with no hairline. The source link switches
+  tab, scrolls to the source (smooth unless reduced motion is asked for) and gives it a static
+  2px accent outline for 2 s. A done thread drops to ink-2 as a whole.
 - **Bot replies:** a date and model line, then the reply body rendered from light markdown
-  (paragraphs, lists, inline code on the band tint, bold, https links). It is built from DOM nodes
-  only, never innerHTML. A leading `[TAG]` is stripped from the text and shown as the Error word
-  marker. The head line starts with the run's "Dealt with" checkbox and ends with a "Follow up"
-  text button flush right; the follow-up panel opens under the reply. A done run drops its date
-  and reply to ink-2. A run's mentions sit in a `<details>` as Notifications rows with the same
-  controls. "Show silent runs" and "Hide done" are plain checkboxes beside the search field.
+  (paragraphs, lists, inline code on the band tint, bold, underlined https and Slack
+  `<url|label>` links). It is built from DOM nodes only, never innerHTML. A leading `[TAG]` is
+  stripped from the text and shown as the Error word marker. The head line starts with the run's
+  "Dealt with" checkbox and ends with a "Follow up" text button flush right; the follow-up panel
+  opens under the reply. A done run drops its date, reply, links and markers to ink-2. A run's
+  mentions sit in a `<details>` whose summary names the senders ("2 mentions: Bob, Eve"),
+  as Notifications rows with the same controls. "Show silent runs", "Hide done" and "Today
+  only" are plain checkboxes beside the search field.
 - **Activity:** counts as plain figures with labels, an Errors only toggle, and a hairline table.
   Status is always a word plus a colour, never colour alone.
 - **States:** loading shows skeleton lines (2px radius), not spinners. Empty and error states are

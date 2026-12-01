@@ -1334,7 +1334,8 @@ class TriageHttpTest(TriageBase, HttpBase):
                      "Include Slack thread and images", "'Ask'", "'Send to agent'",
                      "Ask answers here in about a minute.", "Open in Follow-ups",
                      'id="tab-followups"', "'run-' + ", "'m-' + ", "SLACK_DASHBOARD_FOLLOWUP_CMD",
-                     "SLACK_DASHBOARD_ASK_CMD", "'bot reply, '", 'id="hidedone"', "prefers-reduced-motion"):
+                     "SLACK_DASHBOARD_ASK_CMD", "'bot reply, '", 'id="hidedone"', "prefers-reduced-motion",
+                     "'Show more'", "'Show less'", "aria-expanded", "'Page refreshed '", "Show silent runs"):
             self.assertIn(want, page)
         for gone in ("Start agent", "Resume agent", "'Save'", "'Clear'"):
             self.assertNotIn(gone, page)
