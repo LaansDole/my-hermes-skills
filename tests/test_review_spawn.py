@@ -1286,5 +1286,137 @@ class WrapperTest(Env):
             self.assertEqual(f.read(), before)
 
 
+# --followup (dashboard hook) -------------------------------------------------
+
+FKEY = "https://x.slack.com/archives/C1/p1234567890"
+
+
+def freq(**kw):
+    return dict({"key": FKEY, "permalink": FKEY, "channel": "#dev", "sender": "Bob",
+                 "at": "Fri 2026-11-06 10:20", "block": B1, "note": "check ABC-401",
+                 "session": None}, **kw)
+
+
+class FollowupTest(Env):
+    NOW = 100000.0
+
+    def setUp(self):
+        super().setUp()
+        self.launches = []
+
+    def launcher(self, text, tgts, now, resume=None):
+        self.launches.append((text, tgts, resume))
+        sid = resume or f"F{len(self.launches)}"
+        rs.LAUNCHED[sid] = 4242
+        return sid
+
+    def go(self, **kw):
+        return rs.followup(freq(**kw), now=self.NOW, launcher=self.launcher)
+
+    def table(self):
+        return rs.load_state(self.state, self.NOW)
+
+    def test_new_session(self):
+        self.assertEqual(self.go(), {"ok": True, "session": "F1", "log": None,
+                                     "resume": "cd ~/code && omp --resume F1",
+                                     "message": "started F1"})
+        (text, tgts, resume), = self.launches
+        self.assertEqual((tgts, resume), ([PR812], None))
+        self.assertIn(B1, text)
+        self.assertIn("## Your instruction\n\ncheck ABC-401\n", text)
+        self.assertIn("NEVER edit files", text)  # the existing read-only rules
+        e = self.table()[PR812]
+        self.assertEqual((e["session"], e["agent"], e["runs"], e["pid"], e["last_run"]),
+                         ("F1", "omp", 1, 4242, self.NOW))
+        self.assertIn("F1", rs.sessions_table(self.NOW))  # listed by --sessions / Reviews tab
+
+    def test_no_target_and_empty_note(self):
+        r = self.go(block=mblock("@sam fyi"), note="  ")
+        self.assertTrue(r["ok"])
+        text, tgts, _ = self.launches[0]
+        self.assertEqual(tgts, ["followup:" + FKEY[-10:]])
+        self.assertIn("Follow up on this notification: work out what is being asked and do the "
+                      "read-only part", text)
+        self.assertEqual(list(self.table()), ["followup:1234567890"])
+
+    def test_resume_owned_session(self):
+        rs.save_state(self.state, {PR812: entry("F1", self.NOW - 500, pid=dead_pid())})
+        r = self.go(session="F1", note="and the tests?")
+        self.assertEqual((r["ok"], r["session"], r["message"]), (True, "F1", "resumed F1"))
+        text, tgts, resume = self.launches[0]
+        self.assertEqual((tgts, resume), ([PR812], "F1"))
+        self.assertIn("resumed session", text)
+        self.assertIn("and the tests?", text)
+        e = self.table()[PR812]
+        self.assertEqual((e["runs"], e["last_run"], e["created"]), (2, self.NOW, self.NOW - 500))
+
+    def test_busy(self):
+        rs.save_state(self.state, {PR812: entry("F1", self.NOW - 5, pid=os.getpid())})
+        self.assertEqual(self.go(session="F1"), {"ok": False, "message": "busy F1"})
+        self.assertEqual(self.launches, [])
+
+    def test_unknown_or_foreign_session_starts_new(self):
+        rs.save_state(self.state, {"ABC-9": entry("C1", self.NOW - 5, agent="claude")})
+        for sid in ("gone", "C1"):
+            self.assertEqual(self.go(session=sid, block=mblock("@sam x"))["message"],
+                             f"started F{len(self.launches)}")
+        self.assertEqual([l[2] for l in self.launches], [None, None])
+
+    def test_existing_review_entry_is_not_replaced(self):
+        rs.save_state(self.state, {PR812: entry("R0", self.NOW - 5, rev=A)})
+        self.assertEqual(self.go()["message"], "started F1")
+        t = self.table()
+        self.assertEqual((t[PR812]["session"], t[PR812]["rev"]), ("R0", A))
+        self.assertEqual(t["followup:1234567890"]["session"], "F1")
+
+    def test_custom_never_resumes(self):
+        os.environ.update(SLACK_REVIEW_AGENT="custom", SLACK_REVIEW_CMD="true {brief}")
+        rs.save_state(self.state, {PR812: entry("/old.log", self.NOW - 5, agent="custom")})
+
+        def launcher(text, tgts, now, resume=None):
+            self.launches.append(resume)
+            return "/tmp/new.log"
+
+        r = rs.followup(freq(session="/old.log"), now=self.NOW, launcher=launcher)
+        self.assertEqual(r, {"ok": True, "session": None, "resume": None, "log": "/tmp/new.log",
+                             "message": "started (log /tmp/new.log)"})
+        self.assertEqual(self.launches, [None])
+
+    def test_not_configured(self):
+        os.environ.pop("SLACK_REVIEW_AGENT")
+        r = self.go()
+        self.assertEqual((r["ok"], self.launches), (False, []))
+        self.assertIn("SLACK_REVIEW_AGENT", r["message"])
+        os.environ["SLACK_REVIEW_AGENT"] = "vim"
+        self.assertFalse(self.go()["ok"])
+        os.environ.update(SLACK_REVIEW_AGENT="omp", SLACK_REVIEW_WORKDIR="")
+        self.assertIn("SLACK_REVIEW_WORKDIR", self.go()["message"])
+        self.assertFalse(os.path.exists(self.state))
+
+    def test_spawn_error_is_a_handled_failure(self):
+        def boom(*a, **kw):
+            raise rs.SpawnError("cannot start omp: nope", "/tmp/x.err")
+
+        r = rs.followup(freq(), now=self.NOW, launcher=boom)
+        self.assertEqual(r, {"ok": False, "message": "failed (cannot start omp: nope)",
+                             "log": "/tmp/x.err"})
+        self.assertFalse(os.path.exists(self.state))
+
+    def run_hook(self, stdin):
+        return subprocess.run([sys.executable, str(SCRIPT), "--followup"], input=stdin,
+                              env=dict(os.environ, PATH="/nonexistent"),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def test_main_prints_one_json_line_and_exits_0(self):
+        os.environ.pop("SLACK_REVIEW_AGENT")  # nothing can be started
+        for stdin in (json.dumps(freq()), "not json", "[1]"):
+            r = self.run_hook(stdin)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            lines = r.stdout.splitlines()
+            self.assertEqual(len(lines), 1)
+            out = json.loads(lines[0])
+            self.assertEqual((out["ok"], bool(out["message"])), (False, True))
+
+
 if __name__ == "__main__":
     unittest.main()

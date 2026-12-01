@@ -42,6 +42,10 @@ SLACK_REVIEW_GUARD_DIR (<SLACK_REVIEW_DIR>/guard-bin).
 
 Stdlib only. Flags: all passed through to watch_mentions.py; --dry-run also spawns nothing.
 `review_spawn.py --sessions` alone prints the session table (read only, no watcher run).
+`review_spawn.py --followup` is the dashboard's follow-up hook: one JSON request on stdin
+({key, block, note, session, ...}), one JSON line on stdout ({ok, session, resume, log,
+message}). It starts (or, for omp/claude, resumes) one read-only session on that Slack block and
+the user's note, and records it in the session table. No watcher run, no Slack call.
 """
 import base64
 import json
@@ -939,10 +943,95 @@ def sessions_table(now=None):
                    for r in rows)
 
 
+# Follow-up hook (dashboard "Start agent") -----------------------------------
+
+NOTE_BRIEF = """\
+# Follow-up on a Slack notification (headless, {mode}READ ONLY)
+
+{intro}
+
+## Slack context (raw digest block)
+
+{block}
+
+## Your instruction
+
+{note}
+
+{how}
+
+## Report (your final message, plain text, concise)
+
+What you found and what the user should do next.
+"""
+NOTE_NEW = ("The user picked the Slack notification below on their mention dashboard and asked "
+            "for a follow-up. Do what the instruction says. You work READ ONLY.")
+NOTE_AGAIN = ("This is the same session as your earlier run on this Slack notification. The user "
+              "sent a new instruction from their mention dashboard. Do not redo earlier work. "
+              "You still work READ ONLY.")
+NOTE_DEFAULT = ("Follow up on this notification: work out what is being asked and do the "
+                "read-only part")
+
+
+def followup(req, now=None, launcher=None):
+    """One dashboard follow-up request -> the hook's result dict. Handled errors (not
+    configured, busy, the agent did not start) come back as {"ok": False, "message": ...}."""
+    agent = cfg("SLACK_REVIEW_AGENT")
+    why = ("SLACK_REVIEW_AGENT is not set" if not agent else
+           f"SLACK_REVIEW_AGENT={agent!r}, expected one of {', '.join(AGENTS)}"
+           if agent not in AGENTS else
+           "SLACK_REVIEW_WORKDIR is required" if not workdir() else
+           "SLACK_REVIEW_CMD is required for SLACK_REVIEW_AGENT=custom"
+           if agent == "custom" and not cfg("SLACK_REVIEW_CMD") else None)
+    if why:
+        return {"ok": False, "message": why}
+    now = time.time() if now is None else now
+    key, block, sid = str(req.get("key") or ""), str(req.get("block") or ""), req.get("session")
+    path = state_path()
+    state = load_state(path, now)
+    owned = [e for e in state.values() if sid and e["session"] == sid]
+    if any(_alive(e.get("pid")) for e in owned):
+        return {"ok": False, "message": f"busy {sid}"}  # never a second process on one session
+    again = agent != "custom" and any(e.get("agent") == agent for e in owned)
+    # A target that already has another session (a review) keeps it: the follow-up gets its own row.
+    target = next((t for t in targets(block)[:1] if again or t not in state),
+                  f"followup:{key[-10:]}")
+    brief = NOTE_BRIEF.format(mode="resumed session, " if again else "",
+                              intro=NOTE_AGAIN if again else NOTE_NEW, block=block.rstrip("\n"),
+                              note=str(req.get("note") or "").strip() or NOTE_DEFAULT, how=HOW)
+    try:
+        new = (launcher or _launch)(brief, [target], now, resume=sid if again else None)
+    except SpawnError as e:
+        return {"ok": False, "message": f"failed ({str(e)[:200]})", "log": e.log}
+    rows = [e for e in owned if e.get("agent") == agent] if again else []
+    if not rows:
+        rows = [state.setdefault(target, {})]
+        rows[0].update(created=now, runs=0, rev=None)
+    pid = LAUNCHED.pop(new, None)
+    for e in rows:
+        e.update(session=new, agent=agent, last_run=now, runs=e.get("runs", 0) + 1, pid=pid,
+                 pending=e.get("pending") or [])
+    save_state(path, state)
+    if agent == "custom":  # no session id: `new` is its log path
+        return {"ok": True, "session": None, "resume": None, "log": new,
+                "message": f"started (log {new})"}
+    return {"ok": True, "session": new, "resume": _resume_cmd(agent, new), "log": None,
+            "message": ("resumed " if again else "started ") + new}
+
+
 def main():
     args = sys.argv[1:]
     if args == ["--sessions"]:  # inspect only: no watcher, no Slack
         sys.stdout.write(sessions_table())
+        return 0
+    if args == ["--followup"]:  # dashboard hook: no watcher, no Slack
+        try:
+            req = json.load(sys.stdin)
+            out = (followup(req) if isinstance(req, dict)
+                   else {"ok": False, "message": "stdin must be one JSON object"})
+        except ValueError as e:
+            out = {"ok": False, "message": f"bad request: {e}"}
+        print(json.dumps(out))
         return 0
     child = subprocess.run([sys.executable, os.path.join(HERE, "watch_mentions.py"),
                             "--digest", "--react", *args],
