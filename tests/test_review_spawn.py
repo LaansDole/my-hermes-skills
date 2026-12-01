@@ -1308,6 +1308,7 @@ class FollowupTest(Env):
         self.launches.append((text, tgts, resume))
         sid = resume or f"F{len(self.launches)}"
         rs.LAUNCHED[sid] = 4242
+        rs.LOGS[sid] = f"/tmp/{sid}.jsonl"
         return sid
 
     def go(self, **kw):
@@ -1317,18 +1318,29 @@ class FollowupTest(Env):
         return rs.load_state(self.state, self.NOW)
 
     def test_new_session(self):
-        self.assertEqual(self.go(), {"ok": True, "session": "F1", "log": None,
+        self.assertEqual(self.go(), {"ok": True, "session": "F1", "log": "/tmp/F1.jsonl", "pid": 4242,
                                      "resume": "cd ~/code && omp --resume F1",
                                      "message": "started F1"})
         (text, tgts, resume), = self.launches
         self.assertEqual((tgts, resume), ([PR812], None))
         self.assertIn(B1, text)
         self.assertIn("## Your instruction\n\ncheck ABC-401\n", text)
+        self.assertNotIn("gathered by the dashboard", text)  # no context in the request
+        self.assertNotIn("F1", {**rs.LAUNCHED, **rs.LOGS})
         self.assertIn("NEVER edit files", text)  # the existing read-only rules
         e = self.table()[PR812]
         self.assertEqual((e["session"], e["agent"], e["runs"], e["pid"], e["last_run"]),
                          ("F1", "omp", 1, 4242, self.NOW))
         self.assertIn("F1", rs.sessions_table(self.NOW))  # listed by --sessions / Reviews tab
+
+    def test_dashboard_context_goes_into_the_brief(self):
+        ctx = "### Thread\n- Bob: see the shot\n\nImages:\n- /tmp/f/1-shot.png"
+        self.go(context=ctx + "\n", mode="agent")
+        text = self.launches[0][0]
+        self.assertIn("## Slack thread and images (gathered by the dashboard)\n\n" + ctx + "\n\n", text)
+        self.assertIn("read tool", text)
+        self.assertLess(text.index(B1.strip()), text.index(ctx))
+        self.assertLess(text.index(ctx), text.index("## Your instruction"))
 
     def test_no_target_and_empty_note(self):
         r = self.go(block=mblock("@sam fyi"), note="  ")
@@ -1375,11 +1387,12 @@ class FollowupTest(Env):
 
         def launcher(text, tgts, now, resume=None):
             self.launches.append(resume)
+            rs.LAUNCHED["/tmp/new.log"] = 77
             return "/tmp/new.log"
 
         r = rs.followup(freq(session="/old.log"), now=self.NOW, launcher=launcher)
         self.assertEqual(r, {"ok": True, "session": None, "resume": None, "log": "/tmp/new.log",
-                             "message": "started (log /tmp/new.log)"})
+                             "pid": 77, "message": "started (log /tmp/new.log)"})
         self.assertEqual(self.launches, [None])
 
     def test_not_configured(self):

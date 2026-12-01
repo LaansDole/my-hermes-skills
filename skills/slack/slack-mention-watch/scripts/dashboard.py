@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Local dashboard for slack-mention-watch: mentions, bot replies, run activity, review sessions,
-pause / resume of the cron job, and triage of every notification and bot reply ("dealt with",
-follow-up note, optional follow-up agent). Python stdlib only, bound to 127.0.0.1.
+"""Local dashboard for slack-mention-watch: mentions, bot replies, follow-ups, run activity, review
+sessions, pause / resume of the cron job, and triage of every notification and bot reply ("dealt
+with", plus follow-ups: a quick "Ask" or a background agent session). Python stdlib only, bound to
+127.0.0.1.
 
-Never calls Slack itself. Writes are limited to `hermes cron pause|resume|create|remove`, one
-helper script under $HERMES_HOME/scripts/ ("Pause until"), the triage file
-(SLACK_DASHBOARD_TRIAGE, default $HERMES_HOME/scripts/.slack-dashboard-triage.json) and, on
-"Start agent" only, one run of the follow-up hook. Every SQLite open is read-only.
+Writes are limited to `hermes cron pause|resume|create|remove`, one helper script under
+$HERMES_HOME/scripts/ ("Pause until"), the triage file (SLACK_DASHBOARD_TRIAGE, default
+$HERMES_HOME/scripts/.slack-dashboard-triage.json) and, for a follow-up only, one run of the ask
+command or the follow-up hook plus the images of that Slack thread under
+$HERMES_HOME/cache/slack-followup-files/. Slack is only read, only for a follow-up with "Include
+Slack thread and images" on (conversations.replies through watch_mentions.api, image downloads
+from files.slack.com). Every SQLite open is read-only.
 
 Run:  python3 dashboard.py [--port 8090] [--job ID ...] [--open]      (--check: inspect and exit)
 """
@@ -24,8 +28,12 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
+import uuid
 import webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,7 +47,16 @@ HOSTS = ("127.0.0.1", "localhost")
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # ids end up in a file name and a bash script
 HEAD = re.compile(r"### Mention \d+ -- (.*) -- from (.*) at (\w{3} \d{4}-\d\d-\d\d \d\d:\d\d)$")
 MAX_HOURS = 24 * 90
-NOTE_MAX, RUNS_MAX, DONE_DAYS, HOOK_TIMEOUT = 4000, 20, 60, 90  # chars, runs, days, seconds
+NOTE_MAX, DONE_DAYS, HOOK_TIMEOUT, ASK_TIMEOUT = 4000, 60, 90, 180  # chars, days, seconds, seconds
+FOLLOWUPS_MAX, ANSWER_MAX, STALE = 300, 20000, 900  # follow-ups kept, chars, seconds "running"
+THREADS_MAX, MSGS_MAX, CONTEXT_MAX = 5, 30, 12000  # Slack context of one follow-up
+IMAGES_MAX, IMAGE_BYTES = 6, 10 * 2 ** 20
+SCOPE_NOTE = "images need the files:read user scope"
+PERMALINK = re.compile(r"https://[^/]+/archives/([A-Z0-9]+)/p(\d+)")
+FID = re.compile(r"[0-9a-f]{12}")  # follow-up ids name a folder of downloaded images
+HOOK_KEYS = ("permalink", "channel", "sender", "at", "block")
+ASK_BRIEF = ("Answer the user's follow-up about this Slack notification / bot reply. Be concise,"
+             " plain markdown. Read the listed image files if relevant.")
 
 
 class BadRequest(ValueError):
@@ -174,6 +191,7 @@ def status(ids=None):
     jobs = load_jobs()
     return {"jobs": [job_status(j, jobs) for j in watched_jobs(jobs, ids)],
             "followup_agent": followup_agent(),
+            "ask_agent": ask_agent(),
             "now": _now()}
 
 
@@ -302,7 +320,6 @@ def mentions(job_id=None, hours=24, ids=None, now=None):
 # --- triage: "dealt with" and follow-up, the dashboard's own store -----------------------------
 
 TRIAGE_LOCK = threading.Lock()  # around every read-modify-write of the store
-STARTING = set()  # keys with a follow-up hook in flight (guarded by TRIAGE_LOCK)
 
 
 def _now():
@@ -318,21 +335,48 @@ def mention_key(m):
     return "h:" + hashlib.sha1(raw.encode()).hexdigest()[:16]
 
 
-def load_triage():
-    """{key: entry}. A missing, unreadable or malformed file is an empty store: the page never
-    fails on it."""
+def load_store():
+    """({key: entry}, {id: follow-up}). A missing, unreadable or malformed file is an empty
+    store: the page never fails on it. Per-key "runs" written before 2.12.0 also show up as agent
+    follow-ups (same ids on every load; the old fields stay in the file)."""
     try:
-        items = json.loads(triage_path().read_text())["items"]
+        data = json.loads(triage_path().read_text())
+        items = data["items"]
     except (OSError, ValueError, KeyError, TypeError):
-        return {}
-    ok = isinstance(items, dict) and all(
-        isinstance(e, dict) and isinstance(e.get("runs", []), list) for e in items.values())
-    return items if ok else {}
+        return {}, {}
+    if not (isinstance(items, dict) and all(
+            isinstance(e, dict) and isinstance(e.get("runs", []), list) for e in items.values())):
+        return {}, {}
+    fus = data.get("followups")
+    if not (isinstance(fus, dict) and all(isinstance(f, dict) for f in fus.values())):
+        fus = {}
+    for key, e in items.items():
+        for r in e.get("runs", []):
+            if isinstance(r, dict):
+                fid = hashlib.sha1(f"{key}|{r.get('at')}".encode()).hexdigest()[:12]
+                fus.setdefault(fid, {
+                    "id": fid, "source_key": key, "at": r.get("at"), "mode": "agent",
+                    "source_label": "bot reply" if key.startswith("run:") else "notification",
+                    "question": str(e.get("note") or ""), "context": None,
+                    "status": "started" if r.get("ok") else "failed", "answer": "",
+                    "message": str(r.get("message") or ""), "session": r.get("session"),
+                    "resume": r.get("resume"), "log": r.get("log"), "pid": None, "done": False,
+                    "done_at": None, "updated_at": r.get("at")})
+    return items, fus
 
 
-def save_triage(items):
+def load_triage():
+    return load_store()[0]
+
+
+def files_dir():
+    return home() / "cache" / "slack-followup-files"
+
+
+def save_store(items, fus):
     """Atomic (temp file + os.replace), mode 600, never through a symlink. Drops done items
-    that were not touched for DONE_DAYS."""
+    that were not touched for DONE_DAYS and all but the FOLLOWUPS_MAX newest follow-ups (with
+    their downloaded images)."""
     cutoff = time.time() - DONE_DAYS * 86400
 
     def keep(e):
@@ -341,47 +385,88 @@ def save_triage(items):
         except (KeyError, TypeError, ValueError):
             return True
 
+    newest = sorted(fus, key=lambda fid: str(fus[fid].get("at")), reverse=True)
+    for fid in newest[FOLLOWUPS_MAX:]:
+        if FID.fullmatch(fid):
+            shutil.rmtree(files_dir() / fid, ignore_errors=True)
     path = triage_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")  # one writer at a time (TRIAGE_LOCK)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as f:
         os.fchmod(fd, 0o600)
-        json.dump({"version": 1, "items": {k: e for k, e in items.items() if keep(e)}}, f,
-                  indent=1)
+        json.dump({"version": 1, "items": {k: e for k, e in items.items() if keep(e)},
+                   "followups": {fid: fus[fid] for fid in newest[:FOLLOWUPS_MAX]}}, f, indent=1)
     os.replace(tmp, path)
 
 
-def _update(key, change):
-    """Read-modify-write of one entry under the lock; returns the saved entry."""
+def _edit(change):
+    """Read-modify-write of the store under the lock; returns what change(items, followups)
+    returns. A BadRequest from `change` saves nothing."""
     with TRIAGE_LOCK:
-        items = load_triage()
+        items, fus = load_store()
+        out = change(items, fus)
+        save_store(items, fus)
+        return out
+
+
+def _update(key, change):
+    """Change one triage entry; returns the saved entry."""
+    def go(items, fus):
         e = {"done": False, "done_at": None, "note": "", "followup": False, "updated_at": None,
              "runs": [], **items.get(key, {})}
         change(e)
         e["updated_at"] = _now()
         items[key] = e
-        save_triage(items)
         return e
 
+    return _edit(go)
 
-def _target(key, ids):
-    """What a triage key stands for, as the hook's {permalink, channel, sender, at, block}: a
-    mention the bot was given in MAX_HOURS, or for "run:<session id>" that bot reply with the
-    mentions it was given. None when nothing carries the key."""
+
+def _set_followup(fid, **fields):
+    """Update one follow-up; returns it, or None when the store no longer has it."""
+    def go(items, fus):
+        f = fus.get(fid)
+        if f is not None:
+            f.update(fields, updated_at=_now())
+        return f
+
+    return _edit(go)
+
+
+def _target(key, ids, fus=None):
+    """What a key stands for, as the hook's {permalink, channel, sender, at, block} plus `label`
+    (how a follow-up names its source) and `links` (the Slack permalinks whose threads are its
+    context): a mention the bot was given in MAX_HOURS; for "run:<session id>" that bot reply
+    with the mentions it was given; for "f:<id>" the source of that follow-up, its question and
+    answer appended to the block. None when nothing carries the key."""
     if not isinstance(key, str) or not key:
         return None
+    if key.startswith("f:"):
+        fus = load_store()[1] if fus is None else fus
+        f = fus.get(key[2:])
+        t = f and _target(f.get("source_key"), ids, fus)
+        if not t:
+            return None
+        q = str(f.get("question") or "")
+        earlier = (f"\n\nEarlier follow-up ({f.get('mode')}): {q or '(default instruction)'}"
+                   + (f"\nAnswer:\n{f['answer']}" if f.get("answer") else ""))
+        return {**t, "block": t["block"] + earlier,
+                "label": "follow-up: " + (q[:60] or str(f.get("mode")))}
     if key.startswith("run:"):
         r = next((r for r in _runs(None, ids) if r["session_id"] == key[4:]), None)
         if r is None:
             return None
-        links = (m["permalink"] for m in r["mentions"] if m["permalink"].startswith("https://"))
-        return {"permalink": next(links, ""), "channel": "bot reply", "sender": r["job"] or "bot",
-                "at": r["started_at"],
+        links = [m["permalink"] for m in r["mentions"] if m["permalink"].startswith("https://")]
+        at = datetime.fromisoformat(r["started_at"])
+        return {"permalink": links[0] if links else "", "channel": "bot reply",
+                "sender": r["job"] or "bot", "at": r["started_at"], "links": links,
+                "label": f"bot reply, {at:%a} {at.day} {at:%b %H:%M}",
                 "block": f"Bot reply ({r['started_at']}):\n{r['reply']}\n\nMentions given to this"
                          " run:\n\n" + ("\n\n".join(m["block"] for m in r["mentions"]) or "(none)")}
     m = next((m for m in mentions(None, MAX_HOURS, ids)["items"] if m["key"] == key), None)
-    return m and {k: m[k] for k in ("permalink", "channel", "sender", "at", "block")}
+    return m and {**{k: m[k] for k in HOOK_KEYS}, "label": f"{m['sender']}, {m['channel']}",
+                  "links": [m["permalink"]] if m["permalink"].startswith("https://") else []}
 
 
 def _check_note(note):
@@ -395,6 +480,12 @@ def set_triage(key, done=None, note=None, followup=None, ids=None):
     _check_note(note)
     if done is None and note is None and followup is None:
         raise BadRequest("nothing to change")
+    if isinstance(key, str) and key.startswith("f:"):  # a follow-up: only "dealt with"
+        f = None if done is None or note is not None or followup is not None else \
+            _set_followup(key[2:], done=done, done_at=_now() if done else None)
+        if f is None:
+            raise BadRequest("unknown key")
+        return {"ok": True, "key": key, "triage": f}
     # a key is accepted only if the store has it or a mention / bot reply carries it: no
     # arbitrary key spam
     if not (isinstance(key, str) and key in load_triage()) and _target(key, ids) is None:
@@ -411,17 +502,25 @@ def set_triage(key, done=None, note=None, followup=None, ids=None):
     return {"ok": True, "key": key, "triage": _update(key, change)}
 
 
-def _hook():
-    """(argv, label) of the follow-up hook, or (None, ""): SLACK_DASHBOARD_FOLLOWUP_CMD (split
-    like a shell would, run without one), else the bundled spawner when SLACK_REVIEW_AGENT is set."""
+def _argv(name):
     try:
-        argv = shlex.split(cfg("SLACK_DASHBOARD_FOLLOWUP_CMD") or "")
+        return shlex.split(cfg(name) or "")  # split like a shell would, run without one
     except ValueError:  # unbalanced quote: as if unset
-        argv = []
+        return []
+
+
+def _label(argv):
+    script = len(argv) > 1 and os.path.basename(argv[0]).startswith("python") \
+        and not argv[1].startswith("-")
+    return os.path.basename(argv[1 if script else 0])
+
+
+def _hook():
+    """(argv, label) of the follow-up hook ("Send to agent"), or (None, ""):
+    SLACK_DASHBOARD_FOLLOWUP_CMD, else the bundled spawner when SLACK_REVIEW_AGENT is set."""
+    argv = _argv("SLACK_DASHBOARD_FOLLOWUP_CMD")
     if argv:
-        script = len(argv) > 1 and os.path.basename(argv[0]).startswith("python") \
-            and not argv[1].startswith("-")
-        return argv, os.path.basename(argv[1 if script else 0])
+        return argv, _label(argv)
     agent = cfg("SLACK_REVIEW_AGENT")
     if agent:
         return [sys.executable, str(HERE / "review_spawn.py"), "--followup"], agent
@@ -437,11 +536,24 @@ def followup_agent():
     return {"configured": bool(argv), "label": label}
 
 
+def ask_cmd():
+    """argv of the "Ask" command (prompt on stdin, answer on stdout), or None:
+    SLACK_DASHBOARD_ASK_CMD, else `claude -p` on a small model when claude is on PATH."""
+    claude = shutil.which("claude")
+    return _argv("SLACK_DASHBOARD_ASK_CMD") or (
+        [claude, "-p", "--model", "haiku", "--allowedTools", "Read"] if claude else None)
+
+
+def ask_agent():
+    argv = ask_cmd()
+    return {"configured": bool(argv), "label": _label(argv) if argv else ""}
+
+
 def _run_hook(argv, req):
     """One hook run (argv list, no shell, request as JSON on stdin) -> the fields of a run. The
     last non-empty stdout line must be a JSON object; anything else, or a non-zero exit, is a
     failed run whose message is the tail of stderr/stdout."""
-    run = {"ok": False, "session": None, "resume": None, "log": None}
+    run = {"ok": False, "session": None, "resume": None, "log": None, "pid": None}
     try:
         r = subprocess.run(argv, input=json.dumps(req), capture_output=True, text=True,
                            timeout=HOOK_TIMEOUT,
@@ -457,42 +569,277 @@ def _run_hook(argv, req):
                                    or f"exit {r.returncode}")[-500:]}
     text = {k: out[k] if isinstance(out.get(k), str) and out[k] else None
             for k in ("session", "resume", "log", "message")}
-    ok = out.get("ok") is True
-    return {**run, **text, "ok": ok,
+    ok, pid = out.get("ok") is True, out.get("pid")
+    return {**run, **text, "ok": ok, "pid": pid if type(pid) is int and pid > 0 else None,
             "message": (text["message"] or ("started" if ok else "failed"))[:500]}
 
 
-def followup(key, note=None, ids=None):
-    """Save the note + follow-up flag, run the hook once, record the run."""
-    argv = followup_cmd()
+# --- follow-ups: Slack context, "Ask" and "Send to agent" --------------------------------------
+
+def _wm():
+    """watch_mentions.py: its api() is the only Slack API code, so the dashboard imports it."""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import watch_mentions
+    return watch_mentions
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Slack answers a token without files:read with a redirect to its sign-in page. Never follow
+    it: urllib would carry the Authorization header to the next host."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _download(url, token, path):
+    """One Slack image -> its path; None = skipped (not a files.slack.com URL, too big, network
+    error); False = Slack refused the token (HTTP error, redirect or an HTML page)."""
+    u = urlsplit(url)
+    if u.scheme != "https" or u.hostname != "files.slack.com":
+        return None
+    try:
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+        with OPENER.open(req, timeout=30) as resp:
+            if not str(resp.headers.get("Content-Type") or "").startswith("image/"):
+                return False
+            data = resp.read(IMAGE_BYTES + 1)
+    except urllib.error.HTTPError:
+        return False
+    except OSError:
+        return None
+    if len(data) > IMAGE_BYTES:
+        return None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o700)
+    path.write_bytes(data)
+    return path
+
+
+def _gather(links, token, fid):
+    wm = _wm()
+    name = wm.Names(token, "")
+    lines, images, errors, seen = [], [], [], set()
+    for link in links[:THREADS_MAX]:
+        m = PERMALINK.match(link)
+        if not m:
+            continue
+        ts = f"{int(m[2]) // 10 ** 6}.{int(m[2]) % 10 ** 6:06d}"
+        root = parse_qs(urlsplit(link).query).get("thread_ts", [ts])[0]
+        if (m[1], root) in seen:
+            continue
+        seen.add((m[1], root))
+        try:
+            msgs = wm.api("conversations.replies", token, channel=m[1], ts=root,
+                          limit=200).get("messages", [])
+            for r in sorted(msgs, key=lambda r: float(r["ts"])):
+                who = (r.get("user") and name(r["user"])) or r.get("username") \
+                    or (r.get("bot_profile") or {}).get("name") or "bot"
+                text = wm.render_text(r.get("text") or "", name, 2000, unescape=True)
+                lines.append(f"{who} ({wm.when(r['ts'])}): {text}")
+                images += [f for f in r.get("files") or [] if isinstance(f, dict)
+                           and str(f.get("mimetype") or "").startswith("image/")]
+        except Exception as e:  # one thread that cannot be read is a note, never a failure
+            errors.append(str(getattr(e, "reason", None) or e or type(e).__name__)[:200]
+                          .replace(token, "***"))
+    lines = lines[-MSGS_MAX:]  # the newest
+    saved, listed, refused = [], [], False
+    for i, f in enumerate(images[:IMAGES_MAX], 1):
+        fname = re.sub(r"[^A-Za-z0-9._-]", "_", str(f.get("name") or "image"))[-80:]
+        path = None if refused else _download(str(f.get("url_private_download") or ""), token,
+                                              files_dir() / fid / f"{i}-{fname}")
+        refused = refused or path is False
+        if path:
+            saved.append(f"- {path}")
+        else:
+            listed.append(f"- {f.get('name') or 'image'}: {f.get('permalink') or '(no link)'}")
+    parts = []
+    if lines:
+        parts.append(f"Slack thread ({len(lines)} message{'s' if len(lines) != 1 else ''}):\n"
+                     + "\n".join(lines)[-CONTEXT_MAX:])
+    if saved:
+        parts.append("Images saved locally:\n" + "\n".join(saved))
+    if listed:
+        parts.append(f"Images not downloaded{f' ({SCOPE_NOTE})' if refused else ''}:\n"
+                     + "\n".join(listed))
+    notes = [f"{'some threads' if lines else 'thread'} unavailable: {errors[0]}"] if errors \
+        else [] if lines else ["thread unavailable: no Slack permalink"]
+    return ({"thread": len(lines) or None, "images": len(saved),
+             "note": "; ".join(notes + [SCOPE_NOTE] * refused)}, "\n\n".join(parts))
+
+
+def gather(links, fid):
+    """The Slack context of a follow-up: ({"thread": messages or None, "images": saved, "note"},
+    text for the prompt). Threads of `links` through watch_mentions.api (conversations.replies),
+    their images into <HERMES_HOME>/cache/slack-followup-files/<fid>/. Never raises and never
+    puts the token in a note: a follow-up must not fail because of its context."""
+    blank = {"thread": None, "images": 0, "note": ""}
+    token = cfg("SLACK_USER_READ_TOKEN")
+    if not links:
+        return {**blank, "note": "thread unavailable: no Slack permalink"}, ""
+    if not token:
+        return {**blank, "note": "thread unavailable: SLACK_USER_READ_TOKEN is not set"}, ""
+    try:
+        return _gather(links, token, fid)
+    except Exception as e:
+        return {**blank, "note": f"thread unavailable: {type(e).__name__}"}, ""
+
+
+def _ask(argv, fid, block, context, question):
+    """One run of the ask command (argv list, no shell): prompt on stdin, stdout is the answer.
+    It runs in the folder of the downloaded images, else in a temp folder."""
+    prompt = "\n\n".join(filter(None, [
+        ASK_BRIEF, "## Source\n\n" + block, context and "## Slack thread and images\n\n" + context,
+        "## The user's follow-up\n\n" + question]))
+    images = files_dir() / fid
+    with contextlib.ExitStack() as stack:
+        cwd = images if images.is_dir() else stack.enter_context(tempfile.TemporaryDirectory())
+        try:
+            r = subprocess.run(argv, input=prompt, capture_output=True, text=True,
+                               timeout=ASK_TIMEOUT, cwd=cwd)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return {"status": "failed", "message": f"ask: {e}"[:500]}
+    if r.returncode != 0 or not r.stdout.strip():
+        return {"status": "failed", "message": (r.stderr.strip() or r.stdout.strip()
+                                                or f"exit {r.returncode}")[-500:]}
+    return {"status": "answered", "answer": r.stdout.strip()[:ANSWER_MAX]}
+
+
+def _work(f, target, thread, argv):
+    """The slow part of one follow-up (worker thread): context, then the ask command or the hook."""
+    try:
+        ctx, text = gather(target["links"], f["id"]) if thread else (
+            {"thread": None, "images": 0, "note": ""}, "")
+        _set_followup(f["id"], context=ctx)  # the page shows it while the answer is on its way
+        if f["mode"] == "ask":
+            out = _ask(argv, f["id"], target["block"], text, f["question"])
+        else:
+            run = _run_hook(argv, {"key": f["source_key"], **{k: target[k] for k in HOOK_KEYS},
+                                   "note": f["question"], "session": f["session"],
+                                   "context": text, "mode": "agent"})
+            out = {"status": "started" if run.pop("ok") else "failed", **run}
+    except Exception as e:  # never leave it "running"
+        out = {"status": "failed", "message": f"{type(e).__name__}: {e}"[:500]}
+    return _set_followup(f["id"], **out)
+
+
+def start_followup(key, question=None, mode=None, thread=True, ids=None, wait=False):
+    """Record a follow-up on `key` as running and hand it to a worker thread (wait=True: run it
+    here). mode "ask": the ask command answers in the dashboard; "agent": the follow-up hook
+    starts or resumes a background session."""
+    if mode not in ("ask", "agent"):
+        raise BadRequest("mode must be ask or agent")
+    if not isinstance(thread, bool):
+        raise BadRequest("thread must be true or false")
+    _check_note(question)
+    question = (question or "").strip()
+    argv = ask_cmd() if mode == "ask" else followup_cmd()
     if not argv:
-        raise BadRequest("no follow-up agent configured: set SLACK_DASHBOARD_FOLLOWUP_CMD or"
+        raise BadRequest("Ask is not available: install the claude CLI or set"
+                         " SLACK_DASHBOARD_ASK_CMD" if mode == "ask" else
+                         "no follow-up agent configured: set SLACK_DASHBOARD_FOLLOWUP_CMD or"
                          " SLACK_REVIEW_AGENT")
-    _check_note(note)
+    if mode == "ask" and not question:
+        raise BadRequest("type a question first")
     target = _target(key, ids)
     if target is None:
         raise BadRequest("unknown key")
-    with TRIAGE_LOCK:
-        if key in STARTING:  # a double click must not start two agents
-            raise BadRequest("a follow-up for this notification is already starting")
-        STARTING.add(key)
-    try:
-        def flag(e):
-            e["followup"] = True
-            if note is not None:
-                e["note"] = note
 
-        entry = _update(key, flag)
-        session = next((r["session"] for r in reversed(entry["runs"])
-                        if isinstance(r, dict) and r.get("ok") and r.get("session")), None)
-        run = {"at": _now(), **_run_hook(argv, {
-            "key": key, **target,
-            "note": entry["note"], "session": session})}  # the lock is not held while it runs
-        entry = _update(key, lambda e: e.update(runs=[*e["runs"], run][-RUNS_MAX:]))
-    finally:
-        with TRIAGE_LOCK:
-            STARTING.discard(key)
-    return {"ok": run["ok"], "message": run["message"], "triage": entry}
+    def add(items, fus):
+        mine = sorted((f for f in fus.values() if f.get("source_key") == key
+                       and f.get("mode") == "agent"), key=lambda f: str(f.get("at")), reverse=True)
+        if mode == "agent" and any(f.get("status") == "running" for f in mine):
+            raise BadRequest("an agent follow-up for this is already starting")  # double click
+        # resume: the newest agent session on this source; a follow-up of an agent follow-up
+        # continues that one
+        session = next((f["session"] for f in [fus.get(key[2:], {}) if key.startswith("f:")
+                                               else {}, *mine]
+                        if f.get("mode") == "agent" and f.get("session")), None)
+        now = _now()
+        f = {"id": uuid.uuid4().hex[:12], "source_key": key, "source_label": target["label"],
+             "at": now, "mode": mode, "question": question, "context": None, "status": "running",
+             "answer": "", "message": "", "session": session if mode == "agent" else None,
+             "resume": None, "log": None, "pid": None, "done": False, "done_at": None,
+             "updated_at": now}
+        fus[f["id"]] = f
+        return f
+
+    f = _edit(add)
+    if wait:
+        return {"ok": True, "followup": _work(f, target, thread, argv)}
+    threading.Thread(target=_work, args=(f, target, thread, argv), daemon=True).start()
+    return {"ok": True, "followup": f}
+
+
+def _alive(pid):
+    """os.kill(pid, 0) liveness. ponytail: a recycled pid reads running until it exits."""
+    try:
+        os.kill(int(pid), 0)
+    except PermissionError:
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+    return int(pid) > 0
+
+
+def final_report(path):
+    """(last assistant text, the agent ended) from an `omp --mode json` log: one JSON event per
+    line; the report is the text parts of the last assistant `message_end`."""
+    text, ended = "", False
+    try:
+        with open(path, errors="replace") as f:
+            for line in f:
+                if '"agent_end"' in line[:40]:
+                    ended = True
+                if '"message_end"' not in line[:40]:  # skip the big tool events unparsed
+                    continue
+                try:
+                    msg = json.loads(line).get("message")
+                except ValueError:
+                    continue
+                if isinstance(msg, dict) and msg.get("role") == "assistant":
+                    parts = msg.get("content")
+                    t = parts if isinstance(parts, str) else "".join(
+                        p.get("text") or "" for p in parts or []
+                        if isinstance(p, dict) and p.get("type") == "text")
+                    text = t.strip() or text
+    except OSError:
+        pass
+    return text, ended
+
+
+def followups():
+    """{items: every follow-up newest first, each with `running`; open: how many are not done}.
+    Settles what has finished since the last call: a follow-up left "running" by a dashboard that
+    stopped fails; an agent whose process is gone gets its final report, cached in the store."""
+    fus, now, fixes = load_store()[1], time.time(), {}
+    for fid, f in fus.items():
+        if f.get("status") == "running":
+            try:
+                age = now - datetime.fromisoformat(f["updated_at"]).timestamp()
+            except (KeyError, TypeError, ValueError):
+                age = STALE + 1
+            if age > STALE:
+                fixes[fid] = {"status": "failed", "message": "interrupted: the dashboard stopped"
+                                                             " while this was running"}
+        elif f.get("mode") == "agent" and f.get("status") == "started" and f.get("log") \
+                and not _alive(f.get("pid")):
+            # ponytail: without a pid from the hook the log is re-read on every call until it
+            # holds agent_end; keep a byte offset per log if that ever shows up in a profile
+            text, ended = final_report(f["log"])
+            if text and (f.get("pid") or ended):
+                fixes[fid] = {"status": "answered", "answer": text[:ANSWER_MAX]}
+    for fid, fix in fixes.items():
+        fus[fid] = _set_followup(fid, **fix) or fus[fid]
+    # reversed first: two follow-ups in the same second keep the later one on top (stable sort)
+    items = sorted(reversed(list(fus.values())), key=lambda f: str(f.get("at")), reverse=True)
+    return {"items": [{**f, "running": f.get("status") == "running" or (
+                f.get("mode") == "agent" and f.get("status") == "started"
+                and _alive(f.get("pid")))} for f in items],
+            "open": sum(not f.get("done") for f in items)}
 
 
 # --- run activity ------------------------------------------------------------------------------
@@ -726,6 +1073,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, activity(job, _int(q, "limit", 200, 1, 2000), ids))
             if url.path == "/api/reviews":
                 return self._send(200, reviews())
+            if url.path == "/api/followups":
+                return self._send(200, followups())
             return self._send(404, {"error": "not found"})
         except BadRequest as e:
             return self._send(400, {"error": str(e)})
@@ -748,7 +1097,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, set_triage(body.get("key"), body.get("done"), body.get("note"),
                                               body.get("followup"), ids))
         if path == "/api/followup":
-            return self._send(200, followup(body.get("key"), body.get("note"), ids))
+            return self._send(200, start_followup(body.get("key"), body.get("question"),
+                                                  body.get("mode"), body.get("thread", True), ids))
         return self._send(200, control(body.get("job"), body.get("action"), body.get("until"), ids))
 
     def do_GET(self):
@@ -784,6 +1134,7 @@ def check(ids=None):
                  f" ({'found' if triage_path().exists() else 'not written yet'})")
     agent = followup_agent()
     lines.append(f"follow-up:      {agent['label'] if agent['configured'] else 'no agent configured'}")
+    lines.append(f"ask:            {ask_agent()['label'] or 'no ask command (claude not on PATH)'}")
     jobs = status(ids)["jobs"]
     lines.append(f"watched jobs:   {len(jobs)}")
     for j in jobs:
@@ -889,6 +1240,7 @@ button.primary { background: var(--fill); border-color: var(--fill); color: var(
                  font-weight: 600; }
 button.primary:hover:not(:disabled), button.primary:active:not(:disabled) {
   background: var(--fill-hi); border-color: var(--fill-hi); }
+button.outline { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 input::placeholder { color: var(--ink-2); opacity: 1; }
 input[type=checkbox] { width: 16px; height: 16px; margin: 0; }
 textarea { display: block; width: 100%; min-height: 5.5em; padding: 8px 12px; background: var(--paper);
@@ -979,10 +1331,14 @@ h2 span { font-weight: 400; color: var(--ink-2); }
 .extra.one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .at button { display: block; margin-left: auto; }
 .panel { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule); }
+.panel .lab { display: block; margin-bottom: 6px; font-family: var(--ui); font-weight: 600; }
+.panel .opt { margin-top: 10px; }
 .btns { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
 .runs { margin: 12px 0 0; padding: 0; list-style: none; font-size: 0.8125rem; }
 .runs li { padding: 8px 0; border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
-.runs code { padding: 1px 4px; border-radius: 3px; background: var(--band); font: 0.8125rem var(--mono); }
+code.cmd { padding: 1px 4px; border-radius: 3px; background: var(--band); font: 0.8125rem var(--mono); }
+/* where a follow-up's source link lands: outlined for a moment (static, so reduced motion keeps it) */
+.jump { outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (width <= 1000px) { .row { grid-template-columns: 120px 160px minmax(0, 1fr) 130px; } }
 @media (width <= 1000px) { .row.tri { grid-template-columns: 24px 120px 160px minmax(0, 1fr) 130px; } }
 @media (width <= 640px) {
@@ -1000,7 +1356,8 @@ h2 span { font-weight: 400; color: var(--ink-2); }
 .run-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; }
 .run-head .tick { align-self: center; padding: 0; }
 .run-head button.link { margin-left: auto; }
-.run.done > .run-head .who, .run.done > .reply { color: var(--ink-2); }
+.run.done > .run-head .who, .run.done > .reply, .run.done > .txt { color: var(--ink-2); }
+.run > .txt { margin-top: 8px; }
 .reply { margin: 8px 0 0; }
 .reply > * { margin: 0; }
 .reply > * + * { margin-top: 0.75em; }
@@ -1055,6 +1412,7 @@ tbody tr:hover { background: var(--wash); }
   <div role="tablist" aria-label="Views">
     <button role="tab" id="tab-notifications" aria-controls="panel-notifications">Notifications <span class="count num" id="count-notifications"></span></button>
     <button role="tab" id="tab-replies" aria-controls="panel-replies">Bot replies <span class="count num" id="count-replies"></span></button>
+    <button role="tab" id="tab-followups" aria-controls="panel-followups">Follow-ups <span class="count num" id="count-followups"></span></button>
     <button role="tab" id="tab-activity" aria-controls="panel-activity">Activity <span class="count num" id="count-activity"></span></button>
     <button role="tab" id="tab-reviews" aria-controls="panel-reviews">Reviews <span class="count num" id="count-reviews"></span></button>
   </div>
@@ -1085,6 +1443,14 @@ tbody tr:hover { background: var(--wash); }
   <div id="replies"><div class="skel" role="status"><span class="vh">Loading replies…</span><i></i><i></i><i></i></div></div>
 </section>
 
+<section role="tabpanel" id="panel-followups" aria-labelledby="tab-followups" tabindex="0" hidden>
+  <div class="tools">
+    <label><input type="checkbox" id="hidedone-f"> Hide done</label>
+    <span class="quiet">What you asked and the agent sessions you started, newest first. The count is what is not done.</span>
+  </div>
+  <div id="followups"><div class="skel" role="status"><span class="vh">Loading follow-ups…</span><i></i><i></i><i></i></div></div>
+</section>
+
 <section role="tabpanel" id="panel-activity" aria-labelledby="tab-activity" tabindex="0" hidden>
   <dl class="counts num" id="counts"></dl>
   <div class="tools"><label><input type="checkbox" id="erronly"> Errors only</label></div>
@@ -1100,7 +1466,7 @@ tbody tr:hover { background: var(--wash); }
 // All data reaches the DOM through textContent / text nodes, never as markup.
 const $ = id => document.getElementById(id);
 const csrf = document.querySelector('meta[name=csrf]').content;
-const TABS = ['notifications', 'replies', 'activity', 'reviews'];
+const TABS = ['notifications', 'replies', 'followups', 'activity', 'reviews'];
 const OUTCOME = {nothing_new: 'Nothing new', sent: 'Sent', error: 'Error', missed: 'Missed'};
 const TONE = {sent: 'ok', error: 'err', missed: 'hold', nothing_new: 'quiet'};
 const DAY = new Intl.DateTimeFormat('en-GB', {weekday: 'short', day: 'numeric', month: 'short'});
@@ -1109,10 +1475,12 @@ const openRuns = new Set();
 const shown = {};
 let tab = 'notifications', replyLimit = 50;
 // Triage state that must survive a repaint and the 30 s refresh: open follow-up panels (by DOM id:
-// a mention shows on both tabs), unsaved textarea drafts and keys with an agent starting (by triage
-// key), open folds; uids gives DOM ids for keys.
-const openPanels = new Set(), drafts = new Map(), busy = new Set(), openFolds = new Set(), uids = new Map();
-let mentionItems = null, replyData = null, agent = {configured: false, label: ''};
+// a mention shows on both tabs), textarea drafts, sources with the thread box unticked and sources
+// with a follow-up being sent (by triage key), open folds; uids gives DOM ids for keys.
+const openPanels = new Set(), drafts = new Map(), noThread = new Set(), busy = new Set(), openFolds = new Set(),
+  uids = new Map();
+let mentionItems = null, replyData = null, followData = null;
+let agent = {configured: false, label: ''}, asker = {configured: false, label: ''};
 
 function el(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -1232,8 +1600,8 @@ async function loadStatus(force) {
   if (!force && document.activeElement && document.activeElement.matches('#jobs input')) return tick();
   try {
     const s = await api('/api/status');
-    const a = s.followup_agent || {configured: false, label: ''};
-    if (JSON.stringify(a) !== JSON.stringify(agent)) { agent = a; repaint(); }
+    const a = s.followup_agent || {configured: false, label: ''}, q = s.ask_agent || {configured: false, label: ''};
+    if (JSON.stringify([a, q]) !== JSON.stringify([agent, asker])) { agent = a; asker = q; repaint(); }
     paint('jobs', JSON.stringify(s.jobs), () => s.jobs.length ? s.jobs.map(jobRow) : empty(
       'No slack-mention cron job found. Create one (see SKILL.md) or start the dashboard with --job <id>.'));
     $('updated').textContent = 'Updated ' + HM.format(new Date());
@@ -1260,18 +1628,19 @@ function collapse(items) {
 }
 const asksYou = g => g.some(x => /\?/.test(x.text || '') || !!x.review || /eyes/.test(x.reacted || ''));
 // --- triage: the "dealt with" checkbox and the follow-up panel
-const BLANK = {done: false, done_at: null, note: '', followup: false, runs: []};
+const BLANK = {done: false, done_at: null, followup: false};
 const tri = m => m.triage || BLANK;
 const uid = k => uids.get(k) || uids.set(k, uids.size + 1).get(k);
 const isDone = g => g.every(x => tri(x).done);
-const isFollow = g => !isDone(g) && g.some(x => tri(x).followup);
-const noteOf = g => tri(g.find(x => tri(x).note) || g[0]).note || '';
-// Everything on the page that carries one of these triage keys: notifications, bot replies and the
-// mentions inside them (a mention has the same key on both tabs).
-const holders = keys => [...(mentionItems || []), ...(replyData ? replyData.items.flatMap(r => [r, ...r.mentions]) : [])]
-  .filter(x => keys.includes(x.key));
-const repaint = () => { paintMentions(); paintReplies(); };
-const reload = () => Promise.all([loadMentions(true), loadReplies(true)]);
+// The follow-ups of these sources, newest first (the order /api/followups gives).
+const fusOf = keys => followData ? followData.items.filter(f => keys.includes(f.source_key)) : [];
+const isFollow = g => !isDone(g) && (g.some(x => tri(x).followup) || fusOf(g.map(x => x.key)).some(f => !tri(f).done));
+// Everything on the page that carries one of these triage keys: notifications, bot replies, the
+// mentions inside them (a mention has the same key on both tabs) and follow-ups ("f:<id>").
+const holders = keys => [...(mentionItems || []), ...(replyData ? replyData.items.flatMap(r => [r, ...r.mentions]) : []),
+  ...(followData ? followData.items : [])].filter(x => keys.includes(x.key));
+const repaint = () => { paintMentions(); paintReplies(); paintFollowups(); };
+const reload = () => Promise.all([loadMentions(true), loadReplies(true), loadFollowups(true)]);
 // A repaint replaces the focused control: put the focus (and a textarea's caret) back on its id.
 function keepFocus(root, draw) {
   const a = document.activeElement, focus = a && $(root).contains(a) ? a.id : '';
@@ -1300,71 +1669,109 @@ async function saveTriage(keys, change, okMsg) {
   await reload();
   return ok;
 }
-async function startAgent(key, note) {
+// One follow-up: "ask" is answered in the dashboard, "agent" starts or resumes a background session.
+// The server answers at once; the result arrives through /api/followups.
+async function send(key, mode) {
+  if (busy.has(key)) return;
   busy.add(key);
   repaint();
-  flash('Starting the agent. This can take up to 90 seconds.');
   try {
-    const r = await post('/api/followup', {key, note});
+    await post('/api/followup', {key, mode, question: drafts.get(key) || '', thread: !noThread.has(key)});
     drafts.delete(key);
-    flash(r.ok ? 'Agent: ' + r.message : 'Agent did not start: ' + r.message, !r.ok);
+    flash(mode === 'ask' ? 'Asked. The answer shows up under Follow-ups in about a minute.'
+      : 'Sent to the agent. Its session shows up under Follow-ups.');
   } catch (e) {
     flash('Follow-up failed: ' + e.message, true);
   }
   busy.delete(key);
-  await reload();
+  await loadFollowups(true);
   repaint();
 }
-function runItem(r) {
-  const code = r.resume ? el('code', null, r.resume) : null;
-  const copy = code ? el('button', {type: 'button', class: 'link', 'aria-label': 'Copy resume command'}, 'Copy') : null;
-  if (copy) copy.addEventListener('click', async () => {
+function resumeLine(cmd) {
+  const code = el('code', {class: 'cmd'}, cmd);
+  const copy = el('button', {type: 'button', class: 'link', 'aria-label': 'Copy resume command'}, 'Copy');
+  copy.addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText(r.resume);
+      await navigator.clipboard.writeText(cmd);
       flash('Resume command copied.');
     } catch (e) {  // no clipboard access: select the command so one keystroke copies it
       getSelection().selectAllChildren(code);
       flash('Could not reach the clipboard. The command is selected: copy it with the keyboard.', true);
     }
   });
-  return el('li', null, el('span', {class: 'num'}, when(r.at)), ' \u00b7 ',
-    el('span', {class: r.ok ? 'ok' : 'err'}, r.ok ? 'ok' : 'failed'), ' \u00b7 ', String(r.message || ''),
-    r.session ? el('span', {class: 'mono'}, ' \u00b7 ' + r.session) : null,
-    code ? el('div', null, code, ' ', copy) : null);
+  return el('p', {class: 'extra'}, code, ' ', copy);
 }
-function panel(id, keys, label, note, runs) {
-  const key = keys[0];
-  const ta = el('textarea', {id: 'ta-' + id, rows: 3, maxlength: 4000, 'aria-label': 'Follow-up note: ' + label,
-    placeholder: 'A note to yourself. "Start agent" sends it as the instruction.'});
-  ta.value = drafts.has(key) ? drafts.get(key) : note;
-  ta.addEventListener('input', () => drafts.set(key, ta.value));
-  const btn = (text, name, fn) => {
-    const b = el('button', {type: 'button', id: name + '-' + id}, text);
-    b.addEventListener('click', fn);
+const STATUS = {running: 'quiet', answered: 'ok', started: 'ok', failed: 'err'};
+const statusOf = f => f.running ? 'running' : String(f.status || '');
+const statusWord = f => el('span', {class: 'caps ' + (STATUS[statusOf(f)] || 'quiet')}, statusOf(f));
+// Switch to the tab that holds a triage key, scroll to its row and outline it for a moment.
+async function jumpTo(key) {
+  const [name, id] = key.startsWith('f:') ? ['followups', 'fup-' + key.slice(2)]
+    : key.startsWith('run:') ? ['replies', 'run-' + uid(key)] : ['notifications', 'm-' + uid(key)];
+  await show(name, false, true);
+  const e = $(id);
+  if (!e) return flash('That source is not on the page: it is older than what is loaded, or a filter hides it.', true);
+  for (let d = e.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+  e.classList.add('jump');
+  e.tabIndex = -1;
+  e.focus({preventScroll: true});
+  e.scrollIntoView({block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
+  setTimeout(() => e.classList.remove('jump'), 2000);
+}
+function linkTo(key, text, label) {
+  const b = el('button', {type: 'button', class: 'link', 'aria-label': label}, text);
+  b.addEventListener('click', () => jumpTo(key));
+  return b;
+}
+function recentItem(f) {
+  const q = f.question || '(default instruction)';
+  return el('li', null, el('span', {class: 'num'}, when(f.at)), ' \u00b7 ', statusWord(f), ' \u00b7 ',
+    q.length > 80 ? q.slice(0, 79) + '\u2026' : q, ' \u00b7 ',
+    linkTo(f.key, 'Open in Follow-ups', 'Open in Follow-ups: ' + q.slice(0, 60)));
+}
+// The follow-up panel, the same under a notification, a bot reply and a follow-up. key: the source.
+function panel(id, keys) {
+  const key = keys[0], sending = busy.has(key);
+  const ta = el('textarea', {id: 'ta-' + id, rows: 3, maxlength: 4000,
+    placeholder: 'Ask a question, or tell the agent what to do'});
+  ta.value = drafts.get(key) || '';
+  const thread = el('input', {type: 'checkbox', id: 'th-' + id});
+  thread.checked = !noThread.has(key);
+  thread.addEventListener('change', () => thread.checked ? noThread.delete(key) : noThread.add(key));
+  const btn = (text, name, cls, mode) => {
+    const b = el('button', {type: 'button', id: name + '-' + id, class: cls}, text);
+    if (sending) b.setAttribute('aria-busy', 'true');
+    b.addEventListener('click', () => send(key, mode));
     return b;
   };
-  const save = btn('Save', 'fs', async () => {
-    if (await saveTriage(keys, {followup: true, note: ta.value}, 'Follow-up saved.')) drafts.delete(key);
-  });
-  const start = agent.configured ? btn(runs.some(r => r.ok && r.session) ? 'Resume agent' : 'Start agent', 'fa',
-    () => startAgent(key, ta.value)) : null;
-  if (start && busy.has(key)) {
-    start.disabled = true;
-    start.setAttribute('aria-busy', 'true');
-  }
-  const clear = btn('Clear', 'fc', () => saveTriage(keys, {followup: false}, 'Follow-up cleared. The note is kept.'));
-  return el('div', {class: 'panel', id: 'fp-' + id}, ta, el('div', {class: 'btns'}, save, start, clear),
-    el('p', {class: 'extra'}, agent.configured ? 'Agent: ' + agent.label
-      : 'No follow-up agent is configured. Set SLACK_DASHBOARD_FOLLOWUP_CMD or SLACK_REVIEW_AGENT to get "Start agent".'),
-    runs.length ? el('ul', {class: 'runs', 'aria-label': 'Agent runs, newest first'}, ...runs.map(runItem)) : null);
+  const ask = btn('Ask', 'fq', 'outline', 'ask'), go = btn('Send to agent', 'fa', 'primary', 'agent');
+  const sync = () => {  // Ask needs a question; the agent has a default instruction for an empty one
+    ask.disabled = sending || !asker.configured || !ta.value.trim();
+    go.disabled = sending || !agent.configured;
+  };
+  ta.addEventListener('input', () => { drafts.set(key, ta.value); sync(); });
+  sync();
+  const recent = fusOf(keys).slice(0, 3);
+  const name = !agent.label || agent.label.includes('.') ? 'coding-agent' : agent.label;  // not a script file name
+  return el('div', {class: 'panel', id: 'fp-' + id},
+    el('label', {class: 'lab', for: 'ta-' + id}, 'Your follow-up'), ta,
+    el('label', {class: 'opt'}, thread, 'Include Slack thread and images'),
+    el('div', {class: 'btns'}, ask, go),
+    el('p', {class: 'extra'}, 'Ask answers here in about a minute. Send to agent starts a background ' + name
+      + ' session you can resume.'),
+    asker.configured ? null : el('p', {class: 'extra'},
+      'Ask is off: put the claude CLI on PATH or set SLACK_DASHBOARD_ASK_CMD.'),
+    agent.configured ? null : el('p', {class: 'extra'},
+      'Send to agent is off: set SLACK_DASHBOARD_FOLLOWUP_CMD or SLACK_REVIEW_AGENT.'),
+    recent.length ? el('ul', {class: 'runs', 'aria-label': 'Follow-ups on this, newest first'},
+      ...recent.map(recentItem)) : null);
 }
 const MARKED = ['No longer marked as dealt with.', 'Marked as dealt with.'];
 const MOVED = ['Moved back out of Done.', 'Marked as dealt with: moved to Done.'];
-// The triage controls of one row. items: what the row stands for (a collapsed mention group or one
-// bot reply); id: unique per place on the page; okMsg: [unticked, ticked].
+// The triage controls of one row. items: what the row stands for (a collapsed mention group, one
+// bot reply or one follow-up); id: unique per place on the page; okMsg: [unticked, ticked].
 function controls(id, items, label, okMsg) {
-  const keys = items.map(x => x.key), open = openPanels.has(id), note = noteOf(items);
-  const runs = items.flatMap(x => tri(x).runs || []).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const keys = items.map(x => x.key), open = openPanels.has(id);
   const cb = el('input', {type: 'checkbox', id: 'cb-' + id, 'aria-label': 'Dealt with: ' + label});
   cb.checked = isDone(items);  // a collapsed group ("sent twice") toggles every key in it
   cb.addEventListener('change', () => saveTriage(keys, {done: cb.checked}, okMsg[+cb.checked]));
@@ -1374,9 +1781,7 @@ function controls(id, items, label, okMsg) {
     repaint();
     $(open ? 'fu-' + id : 'ta-' + id).focus();
   });
-  return {tick: el('label', {class: 'tick'}, cb), more,
-    note: note && !open ? el('p', {class: 'extra one'}, 'Follow-up: ' + note) : null,
-    panel: open ? panel(id, keys, label, note, runs) : null};
+  return {tick: el('label', {class: 'tick'}, cb), more, panel: open ? panel(id, keys) : null};
 }
 // scope: 'n' on Notifications, the run's id prefix inside a bot reply (same keys, distinct DOM ids).
 function mentionRow(g, scope) {
@@ -1384,14 +1789,15 @@ function mentionRow(g, scope) {
   const reacted = (g.find(x => x.reacted) || m).reacted, review = (g.find(x => x.review) || m).review;
   const links = g.filter(x => typeof x.permalink === 'string' && x.permalink.startsWith('https://'));
   const c = controls(scope + uid(m.key), g, label, scope === 'n' ? MOVED : MARKED);
-  return el('article', {class: 'row tri' + (isDone(g) ? ' done' : '')}, c.tick,
+  return el('article', {class: 'row tri' + (isDone(g) ? ' done' : ''), id: 'm-' + (scope === 'n' ? '' : scope) + uid(m.key)},
+    c.tick,
     el('span', {class: 'who'}, m.sender), el('span', {class: 'src'}, m.channel),
     el('div', {class: 'body'},
       el('p', {class: 'txt'}, asksYou(g) ? el('span', {class: 'ask caps'}, 'Asks you') : null, m.text || '(no text)'),
       n > 1 ? el('p', {class: 'extra'}, n === 2 ? 'sent twice' : 'sent ' + n + ' times') : null,
       reacted ? el('p', {class: 'extra'}, 'Reacted: ' + reacted) : null,
       review ? el('p', {class: 'extra mono'}, 'review: ' + review) : null,
-      c.note, c.panel),
+      c.panel),
     el('span', {class: 'at num'}, at(m.at), ...links.map((x, i) => el('a', {href: x.permalink,
       target: '_blank', rel: 'noopener noreferrer', 'aria-label': 'Open in Slack: ' + label
       + (links.length > 1 ? ' (' + (i + 1) + ' of ' + links.length + ')' : '')},
@@ -1428,7 +1834,7 @@ function mentionGroups(items) {
 function paintMentions() {
   if (!mentionItems) return;
   count('notifications', mentionItems.length);
-  keepFocus('mentions', () => paint('mentions', JSON.stringify([mentionItems, agent, [...openPanels], [...busy]]),
+  keepFocus('mentions', () => paint('mentions', JSON.stringify([mentionItems, agent, asker, followData, [...openPanels], [...busy]]),
     () => mentionItems.length ? mentionGroups(mentionItems)
       : empty('No mentions reached the bot in this window (' + $('win').selectedOptions[0].textContent.toLowerCase()
         + '). "Fetch live from Slack" asks Slack directly.')));
@@ -1505,21 +1911,21 @@ function runCard(r) {
     ...collapse(r.mentions).map(g => mentionRow(g, id + '-')));
   d.open = openRuns.has(r.session_id);
   d.addEventListener('toggle', () => d.open ? openRuns.add(r.session_id) : openRuns.delete(r.session_id));
-  return el('article', {class: 'run' + (tri(r).done ? ' done' : '')},
+  return el('article', {class: 'run' + (tri(r).done ? ' done' : ''), id: 'run-' + uid(r.key)},
     el('div', {class: 'run-head'}, c.tick, el('span', {class: 'who num'}, when(r.started_at)),
       el('span', {class: 'quiet'}, r.model || 'model unknown'),
       r.silent ? el('span', {class: 'caps quiet'}, 'Silent') : null,
       looksFailed(r.reply) ? el('span', {class: 'caps err'}, 'Error') : null, c.more),
     r.silent ? null : el('div', {class: 'reply'}, ...(r.reply ? markdown(r.reply) : [el('p', null,
       '(no reply recorded for this run)')])),
-    c.note, c.panel,
+    c.panel,
     n ? d : el('p', {class: 'extra'}, 'No mention blocks in this run.'));
 }
 function paintReplies() {
   if (!replyData) return;
   const d = replyData, silent = $('silent').checked, hide = $('hidedone').checked;
   const items = d.items.filter(r => (silent || !r.silent) && !(hide && tri(r).done));
-  keepFocus('replies', () => paint('replies', JSON.stringify([d, silent, hide, agent, [...openPanels], [...busy]]), () => {
+  keepFocus('replies', () => paint('replies', JSON.stringify([d, silent, hide, agent, asker, followData, [...openPanels], [...busy]]), () => {
     if (!d.total) return empty(d.q ? 'No run matches "' + d.q + '".' : 'The bot has not replied yet: no cron run has woken the model.');
     const nSilent = silent ? 0 : d.items.filter(r => r.silent).length, nDone = d.items.length - items.length - nSilent;
     const hidden = [nSilent && nSilent + ' silent hidden', nDone && nDone + ' done hidden'].filter(Boolean).join(', ');
@@ -1541,6 +1947,47 @@ async function loadReplies(force) {
     replyData = {...d, q};
     paintReplies();
   } catch (e) { fail('replies', 'bot replies', e); }
+}
+
+// --- follow-ups: every Ask and every agent session, each linked back to what it is about
+function fuRow(f) {
+  const c = controls('f' + f.id, [f], 'follow-up, ' + when(f.at), MARKED), x = f.context;
+  const n = (k, word) => k + ' ' + word + (k === 1 ? '' : 's');
+  const ctx = !x ? '' : x.thread === null ? x.note
+    : 'thread: ' + n(x.thread, 'message') + ', ' + n(x.images, 'image') + (x.note ? ' \u00b7 ' + x.note : '');
+  return el('article', {class: 'run' + (tri(f).done ? ' done' : ''), id: 'fup-' + f.id},
+    el('div', {class: 'run-head'}, c.tick,
+      el('span', {class: 'caps ' + (f.mode === 'ask' ? 'ask' : 'quiet')}, f.mode === 'ask' ? 'Ask' : 'Agent'),
+      el('span', {class: 'who num'}, when(f.at)), statusWord(f), c.more),
+    el('p', {class: 'txt'}, f.question || '(default instruction)'),
+    el('p', {class: 'extra'}, 'From ', linkTo(f.source_key, f.source_label || 'its source',
+      'Go to the source: ' + (f.source_label || 'its source')), ctx ? ' \u00b7 ' + ctx : null),
+    f.status === 'failed' && f.message ? el('p', {class: 'extra err'}, f.message) : null,
+    f.session ? el('p', {class: 'extra'}, 'Session ', el('span', {class: 'mono'}, f.session)) : null,
+    f.resume ? resumeLine(f.resume) : null,
+    f.answer ? el('div', {class: 'reply'}, ...markdown(f.answer)) : null,
+    c.panel);
+}
+function paintFollowups() {
+  if (!followData) return;
+  const all = followData.items, hide = $('hidedone-f').checked, items = all.filter(f => !(hide && tri(f).done));
+  count('followups', all.filter(f => !tri(f).done).length);
+  keepFocus('followups', () => paint('followups', JSON.stringify([all, hide, agent, asker, [...openPanels], [...busy]]),
+    () => !all.length ? empty('No follow-ups yet. "Follow up" on a notification or a bot reply starts one.')
+      : items.length ? items.map(fuRow) : empty('Every follow-up is done.')));
+}
+async function loadFollowups(force) {
+  // the timed refresh never rebuilds a list under a follow-up being typed
+  if (!force && document.activeElement && document.activeElement.matches('textarea')) return;
+  try {
+    const d = await api('/api/followups');
+    for (const f of d.items) {  // a follow-up is ticked like any row: key "f:<id>"
+      f.key = 'f:' + f.id;
+      f.triage = {done: !!f.done, done_at: f.done_at};
+    }
+    followData = d;
+    repaint();  // panels on the other tabs list them too; paint() skips what did not change
+  } catch (e) { fail('followups', 'follow-ups', e); }
 }
 
 // --- activity
@@ -1583,8 +2030,9 @@ async function loadReviews() {
 }
 
 // --- tabs (state in the URL hash, arrow keys move between them)
-const LOAD = {notifications: loadMentions, replies: loadReplies, activity: loadActivity, reviews: loadReviews};
-function show(name, focus) {
+const LOAD = {notifications: loadMentions, replies: loadReplies, followups: loadFollowups, activity: loadActivity,
+  reviews: loadReviews};
+function show(name, focus, force) {
   tab = TABS.includes(name) ? name : 'notifications';
   for (const t of TABS) {
     const on = t === tab;
@@ -1594,8 +2042,8 @@ function show(name, focus) {
   }
   if (focus) $('tab-' + tab).focus();
   if (location.hash !== '#' + tab) history.replaceState(null, '', '#' + tab);
-  shown.mentions = shown.replies = null;  // redraw: a note drafted on the other tab shows here too
-  LOAD[tab]();
+  shown.mentions = shown.replies = shown.followups = null;  // redraw: a draft typed on another tab shows here too
+  return LOAD[tab](force);
 }
 TABS.forEach((t, i) => {
   $('tab-' + t).addEventListener('click', () => show(t));
@@ -1611,6 +2059,7 @@ $('win').addEventListener('change', loadMentions);
 $('live').addEventListener('click', fetchLive);
 $('silent').addEventListener('change', loadReplies);
 $('hidedone').addEventListener('change', paintReplies);
+$('hidedone-f').addEventListener('change', paintFollowups);
 $('erronly').addEventListener('change', loadActivity);
 let typing;
 $('q').addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(loadReplies, 250); });
@@ -1618,7 +2067,8 @@ $('q').addEventListener('input', () => { clearTimeout(typing); typing = setTimeo
 loadStatus();
 show(location.hash.slice(1));
 for (const t of TABS) if (t !== tab) LOAD[t]();  // once, for the tab counts
-setInterval(() => { loadStatus(); LOAD[tab](); }, 30000);  // never the live fetch
+setInterval(() => { loadStatus(); LOAD[tab](); if (tab !== 'followups') loadFollowups(); }, 30000);  // never the live fetch
+setInterval(() => { if (followData && followData.items.some(f => f.running)) loadFollowups(); }, 3000);
 </script>
 </body>
 </html>

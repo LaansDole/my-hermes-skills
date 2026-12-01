@@ -43,9 +43,10 @@ SLACK_REVIEW_GUARD_DIR (<SLACK_REVIEW_DIR>/guard-bin).
 Stdlib only. Flags: all passed through to watch_mentions.py; --dry-run also spawns nothing.
 `review_spawn.py --sessions` alone prints the session table (read only, no watcher run).
 `review_spawn.py --followup` is the dashboard's follow-up hook: one JSON request on stdin
-({key, block, note, session, ...}), one JSON line on stdout ({ok, session, resume, log,
-message}). It starts (or, for omp/claude, resumes) one read-only session on that Slack block and
-the user's note, and records it in the session table. No watcher run, no Slack call.
+({key, block, note, session, context, mode, ...}), one JSON line on stdout ({ok, session, resume,
+log, pid, message}). It starts (or, for omp/claude, resumes) one read-only session on that Slack
+block, the thread and image context the dashboard gathered and the user's note, and records it in
+the session table. No watcher run, no Slack call.
 """
 import base64
 import json
@@ -690,6 +691,7 @@ def _read(path):
 
 
 LAUNCHED = {}  # session id (custom: log path) -> pid of a run started by this process
+LOGS = {}  # session id -> that run's output log (the dashboard reads the final report from it)
 
 
 def _launch(text, tgts, now, resume=None):
@@ -736,6 +738,7 @@ def _launch(text, tgts, now, resume=None):
             raise SpawnError(f"no session id within timeout, {agent} left running", out)
         time.sleep(0.25)
     LAUNCHED[sid] = proc.pid
+    LOGS[sid] = out
     return sid
 
 
@@ -952,7 +955,7 @@ NOTE_BRIEF = """\
 
 ## Slack context (raw digest block)
 
-{block}
+{block}{context}
 
 ## Your instruction
 
@@ -971,6 +974,13 @@ NOTE_AGAIN = ("This is the same session as your earlier run on this Slack notifi
               "You still work READ ONLY.")
 NOTE_DEFAULT = ("Follow up on this notification: work out what is being asked and do the "
                 "read-only part")
+NOTE_CONTEXT = """
+
+## Slack thread and images (gathered by the dashboard)
+
+{context}
+
+Image files listed above are on this machine: view the ones that matter with your read tool."""
 
 
 def followup(req, now=None, launcher=None):
@@ -996,8 +1006,10 @@ def followup(req, now=None, launcher=None):
     # A target that already has another session (a review) keeps it: the follow-up gets its own row.
     target = next((t for t in targets(block)[:1] if again or t not in state),
                   f"followup:{key[-10:]}")
+    ctx = str(req.get("context") or "").strip()
     brief = NOTE_BRIEF.format(mode="resumed session, " if again else "",
                               intro=NOTE_AGAIN if again else NOTE_NEW, block=block.rstrip("\n"),
+                              context=NOTE_CONTEXT.format(context=ctx) if ctx else "",
                               note=str(req.get("note") or "").strip() or NOTE_DEFAULT, how=HOW)
     try:
         new = (launcher or _launch)(brief, [target], now, resume=sid if again else None)
@@ -1007,15 +1019,15 @@ def followup(req, now=None, launcher=None):
     if not rows:
         rows = [state.setdefault(target, {})]
         rows[0].update(created=now, runs=0, rev=None)
-    pid = LAUNCHED.pop(new, None)
+    pid, log = LAUNCHED.pop(new, None), LOGS.pop(new, None)
     for e in rows:
         e.update(session=new, agent=agent, last_run=now, runs=e.get("runs", 0) + 1, pid=pid,
                  pending=e.get("pending") or [])
     save_state(path, state)
     if agent == "custom":  # no session id: `new` is its log path
-        return {"ok": True, "session": None, "resume": None, "log": new,
+        return {"ok": True, "session": None, "resume": None, "log": new, "pid": pid,
                 "message": f"started (log {new})"}
-    return {"ok": True, "session": new, "resume": _resume_cmd(agent, new), "log": None,
+    return {"ok": True, "session": new, "resume": _resume_cmd(agent, new), "log": log, "pid": pid,
             "message": ("resumed " if again else "started ") + new}
 
 

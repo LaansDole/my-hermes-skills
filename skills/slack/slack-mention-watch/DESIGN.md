@@ -174,22 +174,31 @@ goes one small step lighter, because a bigger step falls below 4.5:1.
   even near 0% or 100%. Labels: "Paused ..." on the left, time left in the centre, "Resumes ..." on
   the right (the centre label moves to its own row on mobile). The rule is hidden while running or
   when no resume is scheduled.
-- **Tabs:** Notifications, Bot replies, Activity, Reviews, each with a count. They follow the
+- **Tabs:** Notifications, Bot replies, Follow-ups, Activity, Reviews, each with a count. They follow the
   ARIA tablist pattern, work from the keyboard, and keep their state in the URL hash. The active
   tab is ink at weight 600 with a 2px ink underline. On mobile, tabs have 10px horizontal padding
   so the focus ring clears the label.
 - **Notifications:** groups in this order, each newest first under a plain h3 heading with a
-  count: "Follow up" (only when something is flagged), "Asks you", "Everything else". There are
+  count: "Follow up" (only when something has an open follow-up), "Asks you", "Everything else". There are
   no eyebrow labels. Rows use fixed columns: a native checkbox ("Dealt with", accent colour),
   sender (600), source (ink-2), text (serif), and time flush right with an Open link and a
   "Follow up" text button. Identical messages from the same minute collapse into one row with a
   "sent twice" note (Open 1 / Open 2). "(no comment)" rows fold into one `<details>` line, and
   dealt-with rows into a second one, "Done (n)", at the end. Done rows drop to ink-2 and are
   never struck through.
-- **Follow-up panel:** opens inline under the row text, set off by one hairline. A full-width
-  note field, then quiet outline buttons (Save, Start agent or Resume agent, Clear); no filled
-  button here. Agent runs follow as hairline-separated lines: time, a status word in ok/err
-  colour, the message, and the resume command in mono on the band tint with a Copy text button.
+- **Follow-up panel:** opens inline under the row text, set off by one hairline; the same panel
+  everywhere. A "Your follow-up" label over a full-width text field, an "Include Slack thread
+  and images" checkbox, then two buttons: "Ask" (outline in the accent colour, weight 600) and
+  "Send to agent" (the filled primary; the one filled control of the panel). One quiet line
+  says what each does. The row's last 3 follow-ups follow as hairline-separated lines: time, a
+  status word, the question, an "Open in Follow-ups" text button.
+- **Follow-ups:** cards like bot replies. Head line: "Dealt with" checkbox, an ASK / AGENT caps
+  word, time, a status word (running in ink-2, answered / started in ok, failed in err) and a
+  "Follow up" text button flush right. Then the question (serif), a quiet line with the source
+  link and the context ("thread: 6 messages, 2 images"), and the result: the answer as light
+  markdown, or the session id and the resume command in mono on the band tint with a Copy text
+  button, then the final report. The source link switches tab, scrolls to the source (smooth
+  unless reduced motion is asked for) and gives it a static 2px accent outline for 2 s.
 - **Bot replies:** a date and model line, then the reply body rendered from light markdown
   (paragraphs, lists, inline code on the band tint, bold, https links). It is built from DOM nodes
   only, never innerHTML. A leading `[TAG]` is stripped from the text and shown as the Error word

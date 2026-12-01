@@ -2,6 +2,30 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:` in SKILL.md and add a matching section; the release workflow publishes it.
 
+## [2.12.0] - 2026-12-01
+
+### Added
+- Dashboard: the follow-up panel has two actions. "Ask" gets an answer from a small model in
+  about a minute (`SLACK_DASHBOARD_ASK_CMD`, default `claude -p --model haiku`); "Send to agent"
+  starts or resumes a background read-only agent session.
+- Dashboard: "Include Slack thread and images" (on by default) adds the source's Slack thread
+  and its images to a follow-up. Images need the `files:read` user scope; without it they are
+  listed by name and link.
+- Dashboard: a "Follow-ups" tab with every Ask and agent session: status, answer or session id,
+  resume command and final report, a link back to the source, a "dealt with" checkbox and a
+  "Follow up" button to continue from a follow-up.
+- `GET /api/followups`. Hook contract: stdin gains `context` and `mode`, the result may carry
+  `pid`; `review_spawn.py --followup` puts the context into the brief and returns `pid` and
+  `log`.
+
+### Changed
+- `POST /api/followup` takes `{key, question, mode, thread}` and answers at once; the result
+  arrives through `GET /api/followups`.
+- The follow-up note with Save / Clear and the "Start agent" / "Resume agent" buttons are gone.
+  Agent runs stored by 2.10 / 2.11 show up on the Follow-ups tab.
+- The dashboard now makes read-only Slack calls of its own (`conversations.replies`, image
+  downloads), only for a follow-up with the thread checkbox ticked.
+
 ## [2.11.0] - 2026-12-01
 
 ### Added
