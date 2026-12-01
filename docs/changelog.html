@@ -183,7 +183,7 @@
   <div class="page-head">
     <h1>Changelog</h1>
     <p class="lede">
-      29 entries across 18 skills, newest first, from each skill's <code>CHANGELOG.md</code>.
+      30 entries across 18 skills, newest first, from each skill's <code>CHANGELOG.md</code>.
       Every push that bumps a version is also published as a
       <a href="https://github.com/LaansDole/my-hermes-skills/releases" target="_blank" rel="noopener">GitHub release</a>.
     </p>
@@ -193,6 +193,11 @@
     <section class="month" aria-labelledby="m-december-2026">
       <h2 id="m-december-2026">December 2026</h2>
       <ol class="rows">
+        <li class="cl-row" id="slack-mention-watch-2.11.0">
+          <time class="r-date sc" datetime="2026-12-01">1 Dec</time>
+          <p class="cl-skill"><a href="index.html#entry-slack-mention-watch">slack-mention-watch</a><span class="sc">v2.11.0</span></p>
+          <div class="cl-changes"><p class="cl-kind">Added</p><ul><li>Dashboard, Bot replies tab: the mentions inside a run have the same "dealt with" checkbox and "Follow up" panel as on Notifications, and share their state with it.</li><li>Dashboard, Bot replies tab: every bot reply (silent runs included) has its own "dealt with" checkbox and "Follow up" panel, stored under the key <code>run:&lt;session id&gt;</code>. "Start agent" on a reply sends the reply text and the Slack blocks of the mentions that run was given, through the same hook contract. A "Hide done" filter leaves out the replies you ticked.</li><li><code>GET /api/replies</code>: runs and their mentions carry <code>key</code> and <code>triage</code>. <code>POST /api/triage</code> and <code>POST /api/followup</code> accept <code>run:&lt;session id&gt;</code> keys.</li></ul></div>
+        </li>
         <li class="cl-row" id="slack-mention-watch-2.10.0">
           <time class="r-date sc" datetime="2026-12-01">1 Dec</time>
           <p class="cl-skill"><a href="index.html#entry-slack-mention-watch">slack-mention-watch</a><span class="sc">v2.10.0</span></p>
