@@ -193,7 +193,10 @@ goes one small step lighter, because a bigger step falls below 4.5:1.
 - **Bot replies:** a date and model line, then the reply body rendered from light markdown
   (paragraphs, lists, inline code on the band tint, bold, https links). It is built from DOM nodes
   only, never innerHTML. A leading `[TAG]` is stripped from the text and shown as the Error word
-  marker. A run's mentions sit in a `<details>`.
+  marker. The head line starts with the run's "Dealt with" checkbox and ends with a "Follow up"
+  text button flush right; the follow-up panel opens under the reply. A done run drops its date
+  and reply to ink-2. A run's mentions sit in a `<details>` as Notifications rows with the same
+  controls. "Show silent runs" and "Hide done" are plain checkboxes beside the search field.
 - **Activity:** counts as plain figures with labels, an Errors only toggle, and a hairline table.
   Status is always a word plus a colour, never colour alone.
 - **States:** loading shows skeleton lines (2px radius), not spinners. Empty and error states are

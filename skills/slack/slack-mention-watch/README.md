@@ -43,8 +43,8 @@ for each new mention while you're away. Python stdlib only.
 - Dashboard: `python3 ~/.hermes/skills/slack/slack-mention-watch/scripts/dashboard.py --open`
   serves a local page (`http://127.0.0.1:8090`) with the mentions the bot received, its replies,
   run activity and review sessions, plus Pause / Resume / "Pause until" for the cron job. Each
-  notification has a "dealt with" checkbox and a follow-up note; "Start agent" can hand the
-  notification and your note to a read-only coding-agent session (controls and guarantees in
+  notification and each bot reply has a "dealt with" checkbox and a follow-up note; "Start agent"
+  can hand it and your note to a read-only coding-agent session (controls and guarantees in
   `SKILL.md`).
 - Dashboard in the background: ask Hermes "start the Slack dashboard" (CLI or Slack) and it runs
   `scripts/dashboard_ctl.py start`, which starts the page detached, waits until it is up and

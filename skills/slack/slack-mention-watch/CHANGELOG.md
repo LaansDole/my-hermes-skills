@@ -2,6 +2,18 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:` in SKILL.md and add a matching section; the release workflow publishes it.
 
+## [2.11.0] - 2026-12-01
+
+### Added
+- Dashboard, Bot replies tab: the mentions inside a run have the same "dealt with" checkbox and
+  "Follow up" panel as on Notifications, and share their state with it.
+- Dashboard, Bot replies tab: every bot reply (silent runs included) has its own "dealt with"
+  checkbox and "Follow up" panel, stored under the key `run:<session id>`. "Start agent" on a
+  reply sends the reply text and the Slack blocks of the mentions that run was given, through the
+  same hook contract. A "Hide done" filter leaves out the replies you ticked.
+- `GET /api/replies`: runs and their mentions carry `key` and `triage`. `POST /api/triage` and
+  `POST /api/followup` accept `run:<session id>` keys.
+
 ## [2.10.0] - 2026-12-01
 
 ### Added

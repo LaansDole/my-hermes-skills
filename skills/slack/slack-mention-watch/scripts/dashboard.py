@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Local dashboard for slack-mention-watch: mentions, bot replies, run activity, review sessions,
-pause / resume of the cron job, and per-notification triage ("dealt with", follow-up note, optional
-follow-up agent). Python stdlib only, bound to 127.0.0.1.
+pause / resume of the cron job, and triage of every notification and bot reply ("dealt with",
+follow-up note, optional follow-up agent). Python stdlib only, bound to 127.0.0.1.
 
 Never calls Slack itself. Writes are limited to `hermes cron pause|resume|create|remove`, one
 helper script under $HERMES_HOME/scripts/ ("Pause until"), the triage file
@@ -241,7 +241,8 @@ def _runs(job_id, ids, since=0):
         for sid, title, model, started in c.execute(
                 "SELECT id, title, model, started_at FROM sessions WHERE source = 'cron'"
                 " AND message_count > 0 AND started_at >= ? ORDER BY started_at DESC", (since,)):
-            if not str(title or "").startswith(prefixes):
+            job = next((p[:-3] for p in prefixes if str(title or "").startswith(p)), None)
+            if job is None:
                 continue
             user, reply = None, ""
             for role, content in c.execute(
@@ -252,7 +253,7 @@ def _runs(job_id, ids, since=0):
                     user = content if user is None else user
                 elif content.strip():
                     reply = content.strip()
-            out.append({"session_id": sid, "model": model,
+            out.append({"session_id": sid, "job": job, "model": model,
                         "started_at": datetime.fromtimestamp(float(started or 0)).astimezone()
                         .isoformat(),
                         "silent": reply == "[SILENT]", "reply": reply,
@@ -266,7 +267,15 @@ def replies(job_id=None, q="", limit=50, offset=0, ids=None):
     if q:
         runs = [r for r in runs
                 if q in "\n".join([r["reply"], *(m["text"] for m in r["mentions"])]).lower()]
-    return {"items": runs[offset:offset + limit], "total": len(runs)}
+    store = load_triage()
+    items = runs[offset:offset + limit]
+    for r in items:  # a run is keyed "run:<session id>"; its mentions as on Notifications
+        r["key"] = "run:" + r["session_id"]
+        r["triage"] = store.get(r["key"])
+        for m in r["mentions"]:
+            m["key"] = mention_key(m)
+            m["triage"] = store.get(m["key"])
+    return {"items": items, "total": len(runs)}
 
 
 def _when(at):
@@ -356,11 +365,23 @@ def _update(key, change):
         return e
 
 
-def _mention(key, ids):
-    """The mention with this key among everything the bot was given in MAX_HOURS, or None."""
+def _target(key, ids):
+    """What a triage key stands for, as the hook's {permalink, channel, sender, at, block}: a
+    mention the bot was given in MAX_HOURS, or for "run:<session id>" that bot reply with the
+    mentions it was given. None when nothing carries the key."""
     if not isinstance(key, str) or not key:
         return None
-    return next((m for m in mentions(None, MAX_HOURS, ids)["items"] if m["key"] == key), None)
+    if key.startswith("run:"):
+        r = next((r for r in _runs(None, ids) if r["session_id"] == key[4:]), None)
+        if r is None:
+            return None
+        links = (m["permalink"] for m in r["mentions"] if m["permalink"].startswith("https://"))
+        return {"permalink": next(links, ""), "channel": "bot reply", "sender": r["job"] or "bot",
+                "at": r["started_at"],
+                "block": f"Bot reply ({r['started_at']}):\n{r['reply']}\n\nMentions given to this"
+                         " run:\n\n" + ("\n\n".join(m["block"] for m in r["mentions"]) or "(none)")}
+    m = next((m for m in mentions(None, MAX_HOURS, ids)["items"] if m["key"] == key), None)
+    return m and {k: m[k] for k in ("permalink", "channel", "sender", "at", "block")}
 
 
 def _check_note(note):
@@ -374,8 +395,9 @@ def set_triage(key, done=None, note=None, followup=None, ids=None):
     _check_note(note)
     if done is None and note is None and followup is None:
         raise BadRequest("nothing to change")
-    # a key is accepted only if the store has it or a mention carries it: no arbitrary key spam
-    if not (isinstance(key, str) and key in load_triage()) and _mention(key, ids) is None:
+    # a key is accepted only if the store has it or a mention / bot reply carries it: no
+    # arbitrary key spam
+    if not (isinstance(key, str) and key in load_triage()) and _target(key, ids) is None:
         raise BadRequest("unknown key")
 
     def change(e):
@@ -447,8 +469,8 @@ def followup(key, note=None, ids=None):
         raise BadRequest("no follow-up agent configured: set SLACK_DASHBOARD_FOLLOWUP_CMD or"
                          " SLACK_REVIEW_AGENT")
     _check_note(note)
-    m = _mention(key, ids)
-    if m is None:
+    target = _target(key, ids)
+    if target is None:
         raise BadRequest("unknown key")
     with TRIAGE_LOCK:
         if key in STARTING:  # a double click must not start two agents
@@ -464,7 +486,7 @@ def followup(key, note=None, ids=None):
         session = next((r["session"] for r in reversed(entry["runs"])
                         if isinstance(r, dict) and r.get("ok") and r.get("session")), None)
         run = {"at": _now(), **_run_hook(argv, {
-            "key": key, **{k: m[k] for k in ("permalink", "channel", "sender", "at", "block")},
+            "key": key, **target,
             "note": entry["note"], "session": session})}  # the lock is not held while it runs
         entry = _update(key, lambda e: e.update(runs=[*e["runs"], run][-RUNS_MAX:]))
     finally:
@@ -976,6 +998,9 @@ h2 span { font-weight: 400; color: var(--ink-2); }
 /* bot replies: pages, not cards */
 .run { padding: 18px var(--pad); border-bottom: 1px solid var(--rule); }
 .run-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; }
+.run-head .tick { align-self: center; padding: 0; }
+.run-head button.link { margin-left: auto; }
+.run.done > .run-head .who, .run.done > .reply { color: var(--ink-2); }
 .reply { margin: 8px 0 0; }
 .reply > * { margin: 0; }
 .reply > * + * { margin-top: 0.75em; }
@@ -1055,6 +1080,7 @@ tbody tr:hover { background: var(--wash); }
   <div class="tools">
     <input type="search" id="q" placeholder="Search replies and mentions" aria-label="Search replies and mentions">
     <label><input type="checkbox" id="silent"> Show silent runs</label>
+    <label><input type="checkbox" id="hidedone"> Hide done</label>
   </div>
   <div id="replies"><div class="skel" role="status"><span class="vh">Loading replies…</span><i></i><i></i><i></i></div></div>
 </section>
@@ -1082,10 +1108,11 @@ const HM = new Intl.DateTimeFormat('en-GB', {hour: '2-digit', minute: '2-digit',
 const openRuns = new Set();
 const shown = {};
 let tab = 'notifications', replyLimit = 50;
-// Notifications state that must survive a repaint and the 30 s refresh: open follow-up panels,
-// unsaved textarea drafts, keys with an agent starting, open folds; uids gives DOM ids for keys.
+// Triage state that must survive a repaint and the 30 s refresh: open follow-up panels (by DOM id:
+// a mention shows on both tabs), unsaved textarea drafts and keys with an agent starting (by triage
+// key), open folds; uids gives DOM ids for keys.
 const openPanels = new Set(), drafts = new Map(), busy = new Set(), openFolds = new Set(), uids = new Map();
-let mentionItems = null, agent = {configured: false, label: ''};
+let mentionItems = null, replyData = null, agent = {configured: false, label: ''};
 
 function el(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -1206,7 +1233,7 @@ async function loadStatus(force) {
   try {
     const s = await api('/api/status');
     const a = s.followup_agent || {configured: false, label: ''};
-    if (JSON.stringify(a) !== JSON.stringify(agent)) { agent = a; paintMentions(); }
+    if (JSON.stringify(a) !== JSON.stringify(agent)) { agent = a; repaint(); }
     paint('jobs', JSON.stringify(s.jobs), () => s.jobs.length ? s.jobs.map(jobRow) : empty(
       'No slack-mention cron job found. Create one (see SKILL.md) or start the dashboard with --job <id>.'));
     $('updated').textContent = 'Updated ' + HM.format(new Date());
@@ -1239,27 +1266,43 @@ const uid = k => uids.get(k) || uids.set(k, uids.size + 1).get(k);
 const isDone = g => g.every(x => tri(x).done);
 const isFollow = g => !isDone(g) && g.some(x => tri(x).followup);
 const noteOf = g => tri(g.find(x => tri(x).note) || g[0]).note || '';
+// Everything on the page that carries one of these triage keys: notifications, bot replies and the
+// mentions inside them (a mention has the same key on both tabs).
+const holders = keys => [...(mentionItems || []), ...(replyData ? replyData.items.flatMap(r => [r, ...r.mentions]) : [])]
+  .filter(x => keys.includes(x.key));
+const repaint = () => { paintMentions(); paintReplies(); };
+const reload = () => Promise.all([loadMentions(true), loadReplies(true)]);
+// A repaint replaces the focused control: put the focus (and a textarea's caret) back on its id.
+function keepFocus(root, draw) {
+  const a = document.activeElement, focus = a && $(root).contains(a) ? a.id : '';
+  const caret = focus && a.matches('textarea') ? [a.selectionStart, a.selectionEnd] : null;
+  draw();
+  if (focus && $(focus) && document.activeElement !== $(focus)) {
+    $(focus).focus();
+    if (caret) $(focus).setSelectionRange(...caret);
+  }
+}
 // Optimistic: the page changes at once; a failed save puts it back and says why.
 async function saveTriage(keys, change, okMsg) {
-  const old = new Map((mentionItems || []).filter(m => keys.includes(m.key)).map(m => [m, m.triage]));
-  for (const m of old.keys()) m.triage = {...tri(m), ...change};
-  paintMentions();
+  const old = new Map(holders(keys).map(x => [x, x.triage]));
+  for (const x of old.keys()) x.triage = {...tri(x), ...change};
+  repaint();
   let ok = true;
   try {
     for (const key of keys) await post('/api/triage', {key, ...change});
     flash(okMsg);
   } catch (e) {
     ok = false;
-    for (const [m, t] of old) m.triage = t;
-    paintMentions();
+    for (const [x, t] of old) x.triage = t;
+    repaint();
     flash('Could not save: ' + e.message, true);
   }
-  await loadMentions(true);
+  await reload();
   return ok;
 }
 async function startAgent(key, note) {
   busy.add(key);
-  paintMentions();
+  repaint();
   flash('Starting the agent. This can take up to 90 seconds.');
   try {
     const r = await post('/api/followup', {key, note});
@@ -1269,8 +1312,8 @@ async function startAgent(key, note) {
     flash('Follow-up failed: ' + e.message, true);
   }
   busy.delete(key);
-  await loadMentions(true);
-  paintMentions();
+  await reload();
+  repaint();
 }
 function runItem(r) {
   const code = r.resume ? el('code', null, r.resume) : null;
@@ -1289,12 +1332,11 @@ function runItem(r) {
     r.session ? el('span', {class: 'mono'}, ' \u00b7 ' + r.session) : null,
     code ? el('div', null, code, ' ', copy) : null);
 }
-function panel(g, id, label) {
-  const key = g[0].key, keys = g.map(x => x.key);
-  const runs = g.flatMap(x => tri(x).runs || []).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+function panel(id, keys, label, note, runs) {
+  const key = keys[0];
   const ta = el('textarea', {id: 'ta-' + id, rows: 3, maxlength: 4000, 'aria-label': 'Follow-up note: ' + label,
     placeholder: 'A note to yourself. "Start agent" sends it as the instruction.'});
-  ta.value = drafts.has(key) ? drafts.get(key) : noteOf(g);
+  ta.value = drafts.has(key) ? drafts.get(key) : note;
   ta.addEventListener('input', () => drafts.set(key, ta.value));
   const btn = (text, name, fn) => {
     const b = el('button', {type: 'button', id: name + '-' + id}, text);
@@ -1316,46 +1358,51 @@ function panel(g, id, label) {
       : 'No follow-up agent is configured. Set SLACK_DASHBOARD_FOLLOWUP_CMD or SLACK_REVIEW_AGENT to get "Start agent".'),
     runs.length ? el('ul', {class: 'runs', 'aria-label': 'Agent runs, newest first'}, ...runs.map(runItem)) : null);
 }
-// live: a Notifications row (checkbox + follow-up); Bot replies rows stay read-only.
-function mentionRow(g, live) {
+const MARKED = ['No longer marked as dealt with.', 'Marked as dealt with.'];
+const MOVED = ['Moved back out of Done.', 'Marked as dealt with: moved to Done.'];
+// The triage controls of one row. items: what the row stands for (a collapsed mention group or one
+// bot reply); id: unique per place on the page; okMsg: [unticked, ticked].
+function controls(id, items, label, okMsg) {
+  const keys = items.map(x => x.key), open = openPanels.has(id), note = noteOf(items);
+  const runs = items.flatMap(x => tri(x).runs || []).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const cb = el('input', {type: 'checkbox', id: 'cb-' + id, 'aria-label': 'Dealt with: ' + label});
+  cb.checked = isDone(items);  // a collapsed group ("sent twice") toggles every key in it
+  cb.addEventListener('change', () => saveTriage(keys, {done: cb.checked}, okMsg[+cb.checked]));
+  const more = el('button', {type: 'button', class: 'link', id: 'fu-' + id, 'aria-expanded': String(open)}, 'Follow up');
+  more.addEventListener('click', () => {
+    if (open) openPanels.delete(id); else openPanels.add(id);
+    repaint();
+    $(open ? 'fu-' + id : 'ta-' + id).focus();
+  });
+  return {tick: el('label', {class: 'tick'}, cb), more,
+    note: note && !open ? el('p', {class: 'extra one'}, 'Follow-up: ' + note) : null,
+    panel: open ? panel(id, keys, label, note, runs) : null};
+}
+// scope: 'n' on Notifications, the run's id prefix inside a bot reply (same keys, distinct DOM ids).
+function mentionRow(g, scope) {
   const m = g[0], n = g.length, label = m.sender + ', ' + at(m.at);
   const reacted = (g.find(x => x.reacted) || m).reacted, review = (g.find(x => x.review) || m).review;
   const links = g.filter(x => typeof x.permalink === 'string' && x.permalink.startsWith('https://'));
-  const id = live ? uid(m.key) : 0, open = live && openPanels.has(m.key), note = live ? noteOf(g) : '';
-  let tick = null, more = null;
-  if (live) {
-    const cb = el('input', {type: 'checkbox', id: 'cb-' + id, 'aria-label': 'Dealt with: ' + label});
-    cb.checked = isDone(g);  // a collapsed group ("sent twice") toggles every key in it
-    cb.addEventListener('change', () => saveTriage(g.map(x => x.key), {done: cb.checked},
-      cb.checked ? 'Marked as dealt with: moved to Done.' : 'Moved back out of Done.'));
-    tick = el('label', {class: 'tick'}, cb);
-    more = el('button', {type: 'button', class: 'link', id: 'fu-' + id, 'aria-expanded': String(open)}, 'Follow up');
-    more.addEventListener('click', () => {
-      if (open) openPanels.delete(m.key); else openPanels.add(m.key);
-      paintMentions();
-      $(open ? 'fu-' + id : 'ta-' + id).focus();
-    });
-  }
-  return el('article', {class: 'row' + (live ? ' tri' : '') + (live && isDone(g) ? ' done' : '')}, tick,
+  const c = controls(scope + uid(m.key), g, label, scope === 'n' ? MOVED : MARKED);
+  return el('article', {class: 'row tri' + (isDone(g) ? ' done' : '')}, c.tick,
     el('span', {class: 'who'}, m.sender), el('span', {class: 'src'}, m.channel),
     el('div', {class: 'body'},
       el('p', {class: 'txt'}, asksYou(g) ? el('span', {class: 'ask caps'}, 'Asks you') : null, m.text || '(no text)'),
       n > 1 ? el('p', {class: 'extra'}, n === 2 ? 'sent twice' : 'sent ' + n + ' times') : null,
       reacted ? el('p', {class: 'extra'}, 'Reacted: ' + reacted) : null,
       review ? el('p', {class: 'extra mono'}, 'review: ' + review) : null,
-      note && !open ? el('p', {class: 'extra one'}, 'Follow-up: ' + note) : null,
-      open ? panel(g, id, label) : null),
+      c.note, c.panel),
     el('span', {class: 'at num'}, at(m.at), ...links.map((x, i) => el('a', {href: x.permalink,
       target: '_blank', rel: 'noopener noreferrer', 'aria-label': 'Open in Slack: ' + label
       + (links.length > 1 ? ' (' + (i + 1) + ' of ' + links.length + ')' : '')},
-      links.length > 1 ? 'Open ' + (i + 1) : 'Open')), more));
+      links.length > 1 ? 'Open ' + (i + 1) : 'Open')), c.more));
 }
 // Newest first in each group: "Follow up" (flagged, not done), what asks the owner something, the
 // rest; bare "(no comment)" pings fold into one quiet line, dealt-with rows into "Done (n)".
 function mentionGroups(items) {
   const sum = gs => gs.reduce((a, g) => a + g.length, 0);
   const head = (text, gs) => el('h3', {class: 'group'}, text, el('span', {class: 'count num'}, String(sum(gs))));
-  const row = g => mentionRow(g, true);
+  const row = g => mentionRow(g, 'n');
   const fold = (name, text, gs) => {
     const d = el('details', {class: 'fold'}, el('summary', null, text), ...gs.map(row));
     d.open = openFolds.has(name);
@@ -1380,17 +1427,11 @@ function mentionGroups(items) {
 }
 function paintMentions() {
   if (!mentionItems) return;
-  const sel = $('win'), a = document.activeElement, focus = a && $('mentions').contains(a) ? a.id : '';
-  const caret = focus && a.matches('textarea') ? [a.selectionStart, a.selectionEnd] : null;
   count('notifications', mentionItems.length);
-  paint('mentions', JSON.stringify([mentionItems, agent, [...openPanels], [...busy]]), () => mentionItems.length
-    ? mentionGroups(mentionItems)
-    : empty('No mentions reached the bot in this window (' + sel.selectedOptions[0].textContent.toLowerCase()
-      + '). "Fetch live from Slack" asks Slack directly.'));
-  if (focus && $(focus) && document.activeElement !== $(focus)) {  // the repaint replaced it
-    $(focus).focus();
-    if (caret) $(focus).setSelectionRange(...caret);
-  }
+  keepFocus('mentions', () => paint('mentions', JSON.stringify([mentionItems, agent, [...openPanels], [...busy]]),
+    () => mentionItems.length ? mentionGroups(mentionItems)
+      : empty('No mentions reached the bot in this window (' + $('win').selectedOptions[0].textContent.toLowerCase()
+        + '). "Fetch live from Slack" asks Slack directly.')));
 }
 async function loadMentions(force) {
   // the timed refresh never rebuilds the list under a note being typed
@@ -1458,36 +1499,47 @@ function markdown(text) {
   return blocks;
 }
 function runCard(r) {
-  const n = r.mentions.length;
+  const n = r.mentions.length, id = 'r' + uid(r.key);
+  const c = controls(id, [r], 'bot reply, ' + when(r.started_at), MARKED);
   const d = el('details', null, el('summary', null, n + (n === 1 ? ' mention' : ' mentions') + ' in this run'),
-    ...collapse(r.mentions).map(g => mentionRow(g)));
+    ...collapse(r.mentions).map(g => mentionRow(g, id + '-')));
   d.open = openRuns.has(r.session_id);
   d.addEventListener('toggle', () => d.open ? openRuns.add(r.session_id) : openRuns.delete(r.session_id));
-  return el('article', {class: 'run'},
-    el('div', {class: 'run-head'}, el('span', {class: 'who num'}, when(r.started_at)),
+  return el('article', {class: 'run' + (tri(r).done ? ' done' : '')},
+    el('div', {class: 'run-head'}, c.tick, el('span', {class: 'who num'}, when(r.started_at)),
       el('span', {class: 'quiet'}, r.model || 'model unknown'),
       r.silent ? el('span', {class: 'caps quiet'}, 'Silent') : null,
-      looksFailed(r.reply) ? el('span', {class: 'caps err'}, 'Error') : null),
+      looksFailed(r.reply) ? el('span', {class: 'caps err'}, 'Error') : null, c.more),
     r.silent ? null : el('div', {class: 'reply'}, ...(r.reply ? markdown(r.reply) : [el('p', null,
       '(no reply recorded for this run)')])),
+    c.note, c.panel,
     n ? d : el('p', {class: 'extra'}, 'No mention blocks in this run.'));
 }
-async function loadReplies() {
-  const q = $('q').value.trim(), silent = $('silent').checked;
+function paintReplies() {
+  if (!replyData) return;
+  const d = replyData, silent = $('silent').checked, hide = $('hidedone').checked;
+  const items = d.items.filter(r => (silent || !r.silent) && !(hide && tri(r).done));
+  keepFocus('replies', () => paint('replies', JSON.stringify([d, silent, hide, agent, [...openPanels], [...busy]]), () => {
+    if (!d.total) return empty(d.q ? 'No run matches "' + d.q + '".' : 'The bot has not replied yet: no cron run has woken the model.');
+    const nSilent = silent ? 0 : d.items.filter(r => r.silent).length, nDone = d.items.length - items.length - nSilent;
+    const hidden = [nSilent && nSilent + ' silent hidden', nDone && nDone + ' done hidden'].filter(Boolean).join(', ');
+    const note = el('p', {class: 'note num'}, 'Showing ' + items.length + ' of ' + d.total + ' runs'
+      + (hidden ? ' (' + hidden + ')' : '') + '.');
+    const more = el('button', {type: 'button'}, 'Show older runs');
+    more.addEventListener('click', () => { replyLimit += 50; loadReplies(true); });
+    return [note, ...items.map(runCard), d.total > d.items.length ? el('p', {class: 'note'}, more) : null]
+      .filter(Boolean);
+  }));
+}
+async function loadReplies(force) {
+  // the timed refresh never rebuilds the list under a note being typed
+  if (!force && document.activeElement && document.activeElement.matches('#replies textarea')) return;
+  const q = $('q').value.trim();
   try {
     const d = await api('/api/replies?limit=' + replyLimit + '&q=' + encodeURIComponent(q));
     if (!q) count('replies', d.total);
-    const items = silent ? d.items : d.items.filter(r => !r.silent);
-    paint('replies', JSON.stringify([d, silent]), () => {
-      if (!d.total) return empty(q ? 'No run matches "' + q + '".' : 'The bot has not replied yet: no cron run has woken the model.');
-      const hiddenRuns = d.items.length - items.length;
-      const note = el('p', {class: 'note num'}, 'Showing ' + items.length + ' of ' + d.total + ' runs'
-        + (hiddenRuns ? ' (' + hiddenRuns + ' silent hidden)' : '') + '.');
-      const more = el('button', {type: 'button'}, 'Show older runs');
-      more.addEventListener('click', () => { replyLimit += 50; loadReplies(); });
-      return [note, ...items.map(runCard), d.total > d.items.length ? el('p', {class: 'note'}, more) : null]
-        .filter(Boolean);
-    });
+    replyData = {...d, q};
+    paintReplies();
   } catch (e) { fail('replies', 'bot replies', e); }
 }
 
@@ -1542,6 +1594,7 @@ function show(name, focus) {
   }
   if (focus) $('tab-' + tab).focus();
   if (location.hash !== '#' + tab) history.replaceState(null, '', '#' + tab);
+  shown.mentions = shown.replies = null;  // redraw: a note drafted on the other tab shows here too
   LOAD[tab]();
 }
 TABS.forEach((t, i) => {
@@ -1557,6 +1610,7 @@ addEventListener('hashchange', () => show(location.hash.slice(1)));
 $('win').addEventListener('change', loadMentions);
 $('live').addEventListener('click', fetchLive);
 $('silent').addEventListener('change', loadReplies);
+$('hidedone').addEventListener('change', paintReplies);
 $('erronly').addEventListener('change', loadActivity);
 let typing;
 $('q').addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(loadReplies, 250); });

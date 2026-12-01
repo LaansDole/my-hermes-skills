@@ -751,7 +751,90 @@ class FollowupTest(TriageBase):
         self.assertFalse(run.call_args.kwargs.get("shell"))
 
 
+class RunTriageTest(TriageBase):
+    """Bot replies tab: mentions inside a run share the mention keys; a run is keyed run:<id>."""
+
+    def test_replies_carry_keys_and_triage(self):
+        s1, s2, old = dash.replies(DIGEST)["items"]
+        self.assertEqual([(r["key"], r["triage"]) for r in (s1, s2, old)],
+                         [("run:s1", None), ("run:s2", None), ("run:old", None)])
+        self.assertEqual([(m["key"], m["triage"]) for m in s1["mentions"]], [(P1, None), (P2, None)])
+        self.assertFalse(self.store.exists())  # reading never creates the store
+        dash.set_triage(P1, done=True)
+        dash.set_triage("run:s2", done=True, note="n")
+        s1, s2, _ = dash.replies(DIGEST)["items"]
+        self.assertTrue(s1["mentions"][0]["triage"]["done"])  # same key as on Notifications
+        self.assertTrue(s2["mentions"][0]["triage"]["done"])  # P1 again, in the older run
+        self.assertIsNone(s1["mentions"][1]["triage"])
+        self.assertEqual((s1["triage"], s2["triage"]["done"], s2["triage"]["note"]), (None, True, "n"))
+        self.assertTrue(dash.mentions(DIGEST, hours=24)["items"][1]["triage"]["done"])
+
+    def test_run_key_must_name_a_run(self):
+        # gate: never woke the model; cli/other: not a cron run of a watched job
+        for key in ("run:nope", "run:", "run:gate", "run:cli", "run:other", "run"):
+            with self.assertRaises(dash.BadRequest, msg=key):
+                dash.set_triage(key, done=True)
+        self.assertFalse(self.store.exists())
+        self.assertTrue(dash.set_triage("run:old", done=True)["ok"])  # no time window for runs
+        self.hook("ok")
+        with self.assertRaises(dash.BadRequest):
+            dash.followup("run:nope", "x")
+        self.assertFalse(self.hook_log.exists())
+
+    def test_followup_on_a_run(self):
+        self.hook("ok")
+        r = dash.followup("run:s1", "why REVIEW?")
+        self.assertEqual((r["ok"], r["message"], r["triage"]["followup"]), (True, "started S1", True))
+        self.assertEqual(dash.followup("run:s1", "more")["message"], "resumed S1")
+        first, second = self.hook_calls()
+        at = dash.replies(DIGEST)["items"][0]["started_at"]
+        self.assertEqual({k: first[k] for k in ("key", "permalink", "channel", "sender", "at",
+                                                "note", "session")},
+                         {"key": "run:s1", "permalink": P1, "channel": "bot reply",
+                          "sender": "slack-mention-digest", "at": at, "note": "why REVIEW?",
+                          "session": None})
+        self.assertEqual(sorted(first), ["at", "block", "channel", "key", "note", "permalink",
+                                         "sender", "session"])  # the hook contract is unchanged
+        head, _, blocks = first["block"].partition("\n\nMentions given to this run:\n\n")
+        self.assertEqual(head, f"Bot reply ({at}):\nREVIEW\n- Bob asks for a review of #812 <b>now</b>")
+        self.assertEqual(blocks, "\n\n".join(m["block"] for m in dash.parse_mentions(INTRO + OUT1 + PROMPT)))
+        self.assertEqual(second["session"], "S1")
+        self.assertEqual(list(dash.load_triage()), ["run:s1"])  # its mentions are not touched
+
+    def test_followup_on_a_run_without_mentions(self):
+        c = sqlite3.connect(self.home / "state.db")
+        c.execute("INSERT INTO sessions VALUES ('bare', 'cron', 'slack-mention-digest \u00b7 x',"
+                  " 'm-1', ?, 2)", (self.now,))
+        c.executemany("INSERT INTO messages(session_id, role, content, timestamp) VALUES (?,?,?,?)",
+                      [("bare", "user", "no digest", self.now), ("bare", "assistant", "[SILENT]", self.now)])
+        c.commit()
+        c.close()
+        self.hook("ok")
+        self.assertTrue(dash.set_triage("run:bare", done=True)["ok"])  # a silent run can be done
+        self.assertTrue(dash.followup("run:bare")["ok"])
+        req = self.hook_calls()[0]
+        self.assertEqual(req["permalink"], "")
+        self.assertTrue(req["block"].endswith("):\n[SILENT]\n\nMentions given to this run:\n\n(none)"))
+
+
 class TriageHttpTest(TriageBase, HttpBase):
+    def test_run_keys(self):
+        self.hook("ok")
+        code, r = self.tri({"key": "run:s1", "done": True})
+        self.assertEqual((code, r["key"], r["triage"]["done"]), (200, "run:s1", True))
+        self.assertEqual(self.tri({"key": "run:nope", "done": True})[0], 400)
+        self.assertEqual(self.post({"key": "run:nope", "note": "x"}, path="/api/followup")[0], 400)
+        code, _, raw = self.post({"key": "run:s1", "note": "x"}, path="/api/followup")
+        self.assertEqual((code, json.loads(raw)["message"]), (200, "started S1"))
+        req = self.hook_calls()[0]
+        self.assertEqual(req["channel"], "bot reply")
+        self.assertIn("Bob asks for a review of #812", req["block"])
+        self.assertIn("### Mention 1 -- #dev -- from Bob", req["block"])
+        s1 = json.loads(self.req("GET", f"/api/replies?job={DIGEST}")[2])["items"][0]
+        self.assertEqual((s1["key"], s1["triage"]["done"], len(s1["triage"]["runs"])),
+                         ("run:s1", True, 1))
+        self.assertEqual([m["key"] for m in s1["mentions"]], [P1, P2])
+
     def tri(self, body, **kw):
         code, _, raw = self.post(body, path="/api/triage", **kw)
         return code, json.loads(raw)
@@ -794,7 +877,8 @@ class TriageHttpTest(TriageBase, HttpBase):
     def test_page_has_the_triage_ui_and_no_innerhtml(self):
         page = self.req("GET", "/")[2]
         for want in ("/api/triage", "/api/followup", "Dealt with: ", "Follow up", "Start agent",
-                     "Resume agent", "SLACK_DASHBOARD_FOLLOWUP_CMD"):
+                     "Resume agent", "SLACK_DASHBOARD_FOLLOWUP_CMD", "'bot reply, '",
+                     'id="hidedone"'):
             self.assertIn(want, page)
         self.assertNotRegex(page, r"\.(inner|outer)HTML\b|insertAdjacentHTML|document\.write")
 
