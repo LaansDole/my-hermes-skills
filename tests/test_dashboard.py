@@ -94,6 +94,8 @@ class Base(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.now = time.time()
+        for k in ("SLACK_DASHBOARD_TRIAGE", "SLACK_DASHBOARD_FOLLOWUP_CMD", "SLACK_REVIEW_AGENT"):
+            os.environ.pop(k, None)  # patch.dict above restores them
         self.write_jobs()
         self.write_dbs()
 
@@ -196,7 +198,7 @@ class JobsTest(Base):
 
     def test_status_shape(self):
         st = dash.status()
-        self.assertEqual(sorted(st), ["jobs", "now"])
+        self.assertEqual(sorted(st), ["followup_agent", "jobs", "now"])
         datetime.fromisoformat(st["now"])
         j = st["jobs"][1]
         self.assertEqual({k: j[k] for k in ("id", "name", "enabled", "state", "schedule", "paused_at")},
@@ -213,9 +215,11 @@ class RepliesTest(Base):
             {"channel": "#dev", "sender": "Bob", "at": "Fri 2026-11-06 10:20", "permalink": P1,
              "text": "@sam can you review <https://github.com/acme/api/pull/812|#812>?\nsecond line",
              "reacted": ":eyes:",
-             "review": "S1 (acme/api#812) -> cd ~/code && omp --resume S1"},
+             "review": "S1 (acme/api#812) -> cd ~/code && omp --resume S1",
+             "block": "\n".join(OUT1.split("\n")[2:11])},
             {"channel": "DM", "sender": "Eve", "at": "Fri 2026-11-06 10:25", "permalink": P2,
-             "text": "@sam thanks for the help", "reacted": "", "review": ""}])
+             "text": "@sam thanks for the help", "reacted": "", "review": "",
+             "block": "\n".join(OUT1.split("\n")[12:])}])
         self.assertEqual(dash.parse_mentions("no digest here\n### Mention 1 -- a -- from b at c"), [])
         self.assertEqual(dash.parse_mentions(None), [])
 
@@ -391,7 +395,7 @@ class LiveTest(Base):
                 dash.live(bad)
 
 
-class HttpTest(Base):
+class HttpBase(Base):
     def setUp(self):
         super().setUp()
         self.start()
@@ -412,10 +416,12 @@ class HttpTest(Base):
         raw = r.read().decode()
         return r.status, r.getheader("Content-Type"), raw
 
-    def post(self, body, token=None, **headers):
+    def post(self, body, token=None, path="/api/control", **headers):
         headers.setdefault("X_CSRF_Token", self.srv.token if token is None else token)
-        return self.req("POST", "/api/control", body, **headers)
+        return self.req("POST", path, body, **headers)
 
+
+class HttpTest(HttpBase):
     def test_page_and_api(self):
         code, ctype, page = self.req("GET", "/")
         self.assertEqual(code, 200)
@@ -528,6 +534,269 @@ class CliTest(Base):
         import io
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             dash.main(["--host", "0.0.0.0", "--check"])
+
+
+# Follow-up hook stub: logs its stdin request, then answers as argv[1] says.
+HOOK = """\
+import json, sys
+req = json.load(sys.stdin)
+with open(%r, "a") as f:
+    f.write(json.dumps(req) + "\\n")
+mode = sys.argv[1]
+if mode == "ok":
+    print("progress noise")
+    print(json.dumps({"ok": True, "session": "S1", "resume": "cd ~/code && omp --resume S1",
+                      "log": None, "message": ("resumed" if req["session"] else "started") + " S1"}))
+elif mode == "text":
+    print("this is not json")
+else:
+    sys.stderr.write("boom: hook crashed\\n")
+    sys.exit(2)
+"""
+
+
+class TriageBase(Base):
+    def setUp(self):
+        super().setUp()
+        self.store = self.home / "scripts" / ".slack-dashboard-triage.json"
+        self.hook_log = Path(self.tmp.name) / "hook.jsonl"
+
+    def hook(self, mode):
+        import shlex
+        import sys
+        script = Path(self.tmp.name) / "hook.py"
+        script.write_text(HOOK % str(self.hook_log))
+        os.environ["SLACK_DASHBOARD_FOLLOWUP_CMD"] = " ".join(
+            shlex.quote(a) for a in (sys.executable, str(script), mode))
+
+    def hook_calls(self):
+        return [json.loads(l) for l in self.hook_log.read_text().splitlines()]
+
+
+class TriageTest(TriageBase):
+    def test_key(self):
+        self.assertEqual(dash.mention_key({"permalink": P1}), P1)
+        m = {"permalink": "", "channel": "DM", "sender": "Eve", "at": "Fri 2026-11-06 10:25",
+             "text": "hi"}
+        k = dash.mention_key(m)
+        self.assertRegex(k, r"^h:[0-9a-f]{16}$")
+        self.assertEqual(k, dash.mention_key(dict(m)))
+        self.assertNotEqual(k, dash.mention_key({**m, "text": "ho"}))
+        self.assertTrue(dash.mention_key({**m, "permalink": "javascript:x"}).startswith("h:"))
+
+    def test_mentions_carry_key_triage_block(self):
+        ms = dash.mentions(DIGEST, hours=24)["items"]
+        self.assertEqual([(m["key"], m["triage"]) for m in ms], [(P2, None), (P1, None)])
+        self.assertTrue(ms[1]["block"].startswith("### Mention 1 -- #dev -- from Bob"))
+        self.assertIn("[Fri 11-06 10:20] Bob: @sam can you review it?", ms[1]["block"])
+        self.assertFalse(self.store.exists())  # reading never creates the store
+        dash.set_triage(P1, done=True)
+        ms = dash.mentions(DIGEST, hours=24)["items"]
+        self.assertTrue(ms[1]["triage"]["done"])
+        self.assertIsNone(ms[0]["triage"])
+
+    def test_set_is_atomic_and_private(self):
+        r = dash.set_triage(P1, done=True, note="ask Bob", followup=True)
+        self.assertEqual((r["ok"], r["key"]), (True, P1))
+        t = r["triage"]
+        self.assertEqual((t["done"], t["note"], t["followup"], t["runs"]), (True, "ask Bob", True, []))
+        datetime.fromisoformat(t["done_at"])
+        datetime.fromisoformat(t["updated_at"])
+        self.assertEqual(stat.S_IMODE(self.store.stat().st_mode), 0o600)
+        self.assertEqual(json.loads(self.store.read_text()), {"version": 1, "items": {P1: t}})
+        self.assertEqual([p.name for p in self.store.parent.glob(".slack-dashboard-triage*")],
+                         [self.store.name])  # the temp file was renamed, not left behind
+        t = dash.set_triage(P1, done=False)["triage"]  # untouched fields stay
+        self.assertEqual((t["done"], t["done_at"], t["note"], t["followup"]),
+                         (False, None, "ask Bob", True))
+
+    def test_store_path_from_env(self):
+        other = Path(self.tmp.name) / "elsewhere" / "t.json"
+        with mock.patch.dict(os.environ, {"SLACK_DASHBOARD_TRIAGE": str(other)}):
+            dash.set_triage(P2, followup=True)
+        self.assertTrue(other.exists())
+        self.assertFalse(self.store.exists())
+
+    def test_corrupt_or_odd_store_is_empty(self):
+        for body in ("{not json", "[1, 2]", '{"version": 1, "items": {"k": 5}}', ""):
+            self.store.write_text(body)
+            self.assertEqual(dash.load_triage(), {}, body)
+            self.assertEqual(len(dash.mentions(DIGEST, hours=24)["items"]), 2)
+        self.assertTrue(dash.set_triage(P1, done=True)["ok"])
+        self.assertEqual(list(dash.load_triage()), [P1])
+
+    def test_store_symlink_is_replaced_not_followed(self):
+        victim = Path(self.tmp.name) / "victim.txt"
+        victim.write_text("keep me")
+        self.store.symlink_to(victim)
+        dash.set_triage(P1, done=True)
+        self.assertEqual(victim.read_text(), "keep me")
+        self.assertFalse(self.store.is_symlink())
+
+    def test_prune_old_done_items_on_save(self):
+        ago = lambda d: (datetime.now().astimezone() - timedelta(days=d)).isoformat()  # noqa: E731
+        item = lambda done, d: {"done": done, "done_at": None, "note": "", "followup": False,  # noqa: E731
+                                "updated_at": ago(d), "runs": []}
+        self.store.write_text(json.dumps({"version": 1, "items": {
+            "old-done": item(True, 61), "new-done": item(True, 59), "old-open": item(False, 400)}}))
+        dash.set_triage(P1, followup=True)
+        self.assertEqual(sorted(dash.load_triage()), sorted(["new-done", "old-open", P1]))
+
+    def test_rejects_bad_input(self):
+        for kw in ({"done": "yes"}, {"done": 1}, {"note": 5}, {"followup": "1"}, {},
+                   {"note": "x" * (dash.NOTE_MAX + 1)}):
+            with self.assertRaises(dash.BadRequest, msg=kw):
+                dash.set_triage(P1, **kw)
+        for key in (None, 5, "", "https://x.slack.com/archives/C9/p999", "h:0000000000000000"):
+            with self.assertRaises(dash.BadRequest, msg=key):
+                dash.set_triage(key, done=True)
+        self.assertFalse(self.store.exists())
+        self.assertTrue(dash.set_triage(P1, note="x" * dash.NOTE_MAX)["ok"])
+
+    def test_key_already_in_store_stays_editable(self):
+        dash.set_triage(P3, done=True)  # P3 is 10 days old: inside MAX_HOURS
+        (self.home / "state.db").unlink()  # its mention is gone
+        self.assertFalse(dash.set_triage(P3, done=False)["triage"]["done"])
+
+
+class FollowupTest(TriageBase):
+    def test_agent_resolution(self):
+        self.assertEqual(dash.status()["followup_agent"], {"configured": False, "label": ""})
+        self.assertIsNone(dash.followup_cmd())
+        with mock.patch.dict(os.environ, {"SLACK_REVIEW_AGENT": "omp"}):
+            self.assertEqual(dash.status()["followup_agent"], {"configured": True, "label": "omp"})
+            argv = dash.followup_cmd()
+            self.assertEqual((os.path.basename(argv[1]), argv[2:]), ("review_spawn.py", ["--followup"]))
+            self.hook("ok")  # the explicit command wins
+            self.assertEqual(dash.status()["followup_agent"], {"configured": True, "label": "hook.py"})
+            self.assertEqual(dash.followup_cmd()[-1], "ok")
+        os.environ.pop("SLACK_DASHBOARD_FOLLOWUP_CMD", None)
+        (self.home / ".env").write_text("OTHER=1\nSLACK_DASHBOARD_FOLLOWUP_CMD=/opt/bin/myhook --x\n")
+        self.assertEqual(dash.followup_cmd(), ["/opt/bin/myhook", "--x"])
+        self.assertEqual(dash.status()["followup_agent"], {"configured": True, "label": "myhook"})
+
+    def test_no_hook_is_a_400_and_saves_nothing(self):
+        with self.assertRaises(dash.BadRequest):
+            dash.followup(P1, "do it")
+        self.assertFalse(self.store.exists())
+
+    def test_unknown_key_and_bad_note(self):
+        self.hook("ok")
+        for key, note in (("https://x.slack.com/archives/C9/p999", "n"), (None, "n"), (P1, 5),
+                          (P1, "x" * (dash.NOTE_MAX + 1))):
+            with self.assertRaises(dash.BadRequest, msg=(key, note)):
+                dash.followup(key, note)
+        self.assertFalse(self.hook_log.exists())
+
+    def test_ok_then_session_is_passed_back(self):
+        self.hook("ok")
+        r = dash.followup(P1, "check the PR")
+        self.assertEqual((r["ok"], r["message"]), (True, "started S1"))
+        t = r["triage"]
+        self.assertEqual((t["note"], t["followup"], len(t["runs"])), ("check the PR", True, 1))
+        run = t["runs"][0]
+        datetime.fromisoformat(run.pop("at"))
+        self.assertEqual(run, {"ok": True, "session": "S1", "resume": "cd ~/code && omp --resume S1",
+                               "log": None, "message": "started S1"})
+        r = dash.followup(P1, "and the ticket")
+        self.assertEqual((r["message"], len(r["triage"]["runs"])), ("resumed S1", 2))
+        first, second = self.hook_calls()
+        self.assertEqual({k: first[k] for k in ("key", "permalink", "channel", "sender", "at",
+                                                "note", "session")},
+                         {"key": P1, "permalink": P1, "channel": "#dev", "sender": "Bob",
+                          "at": "Fri 2026-11-06 10:20", "note": "check the PR", "session": None})
+        self.assertTrue(first["block"].startswith("### Mention 1 -- #dev -- from Bob"))
+        self.assertIn("Thread (2 messages):", first["block"])
+        self.assertEqual((second["note"], second["session"]), ("and the ticket", "S1"))
+        self.assertEqual(dash.load_triage()[P1], r["triage"])
+
+    def test_non_json_output_is_a_failed_run(self):
+        self.hook("text")
+        r = dash.followup(P1, "x")
+        self.assertFalse(r["ok"])
+        self.assertIn("this is not json", r["message"])
+        run = r["triage"]["runs"][0]
+        self.assertEqual((run["ok"], run["session"], run["resume"]), (False, None, None))
+        self.assertEqual((r["triage"]["note"], r["triage"]["followup"]), ("x", True))  # saved first
+
+    def test_non_zero_exit_is_a_failed_run(self):
+        self.hook("crash")
+        r = dash.followup(P1, "x")
+        self.assertFalse(r["ok"])
+        self.assertIn("boom: hook crashed", r["message"])
+        self.assertLessEqual(len(r["message"]), 500)
+        self.hook("ok")  # a failed run has no session to resume
+        self.assertEqual(dash.followup(P1, "x")["message"], "started S1")
+        self.assertIsNone(self.hook_calls()[-1]["session"])
+
+    def test_missing_hook_binary_is_a_failed_run(self):
+        os.environ["SLACK_DASHBOARD_FOLLOWUP_CMD"] = str(self.home / "no-such-hook")
+        r = dash.followup(P1, "x")
+        self.assertFalse(r["ok"])
+        self.assertEqual(len(r["triage"]["runs"]), 1)
+
+    def test_runs_keep_the_last_20(self):
+        self.hook("text")
+        for _ in range(dash.RUNS_MAX + 2):
+            r = dash.followup(P1, "x")
+        self.assertEqual(len(r["triage"]["runs"]), dash.RUNS_MAX)
+
+    def test_hook_runs_without_a_shell(self):
+        done = mock.Mock(stdout='{"ok": true, "message": "started"}\n', stderr="", returncode=0)
+        os.environ["SLACK_DASHBOARD_FOLLOWUP_CMD"] = "/bin/hook --flag 'a b'"
+        with mock.patch.object(dash.subprocess, "run", return_value=done) as run:
+            self.assertTrue(dash.followup(P1, "x")["ok"])
+        self.assertEqual(run.call_args.args[0], ["/bin/hook", "--flag", "a b"])
+        self.assertEqual(run.call_args.kwargs["timeout"], 90)
+        self.assertFalse(run.call_args.kwargs.get("shell"))
+
+
+class TriageHttpTest(TriageBase, HttpBase):
+    def tri(self, body, **kw):
+        code, _, raw = self.post(body, path="/api/triage", **kw)
+        return code, json.loads(raw)
+
+    def test_triage(self):
+        code, r = self.tri({"key": P1, "done": True, "note": "n"})
+        self.assertEqual((code, r["ok"], r["key"], r["triage"]["done"], r["triage"]["note"]),
+                         (200, True, P1, True, "n"))
+        items = json.loads(self.req("GET", f"/api/mentions?job={DIGEST}&hours=24")[2])["items"]
+        self.assertEqual([(m["key"], bool(m["triage"])) for m in items], [(P2, False), (P1, True)])
+        for body in ({"key": P1, "done": "yes"}, {"key": P1, "note": 5}, {"key": P1},
+                     {"key": "https://x.slack.com/archives/C9/p999", "done": True},
+                     {"done": True}, [1], {"key": P1, "note": "x" * 4001}):
+            self.assertEqual(self.tri(body)[0], 400, body)
+
+    def test_new_posts_keep_the_guards(self):
+        self.hook("ok")
+        for path, body in (("/api/triage", {"key": P1, "done": True}),
+                           ("/api/followup", {"key": P1, "note": "x"})):
+            self.assertEqual(self.req("POST", path, body)[0], 403, path)  # no CSRF token
+            self.assertEqual(self.post(body, path=path, token="wrong")[0], 403)
+            self.assertEqual(self.post(body, path=path, Origin="http://evil.example")[0], 403)
+            self.assertEqual(self.post(body, path=path, Host="evil.example")[0], 403)
+        self.assertFalse(self.store.exists())
+        self.assertFalse(self.hook_log.exists())
+
+    def test_followup(self):
+        code, _, raw = self.post({"key": P1, "note": "x"}, path="/api/followup")
+        self.assertEqual(code, 400)  # no hook configured
+        self.assertIn("SLACK_DASHBOARD_FOLLOWUP_CMD", json.loads(raw)["error"])
+        self.hook("ok")
+        self.assertEqual(self.post({"key": "nope", "note": "x"}, path="/api/followup")[0], 400)
+        code, _, raw = self.post({"key": P1, "note": "x"}, path="/api/followup")
+        r = json.loads(raw)
+        self.assertEqual((code, r["ok"], r["message"], r["triage"]["runs"][0]["session"]),
+                         (200, True, "started S1", "S1"))
+        st = json.loads(self.req("GET", "/api/status")[2])
+        self.assertEqual(st["followup_agent"], {"configured": True, "label": "hook.py"})
+
+    def test_page_has_the_triage_ui_and_no_innerhtml(self):
+        page = self.req("GET", "/")[2]
+        for want in ("/api/triage", "/api/followup", "Dealt with: ", "Follow up", "Start agent",
+                     "Resume agent", "SLACK_DASHBOARD_FOLLOWUP_CMD"):
+            self.assertIn(want, page)
+        self.assertNotRegex(page, r"\.(inner|outer)HTML\b|insertAdjacentHTML|document\.write")
 
 
 if __name__ == "__main__":

@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Local dashboard for slack-mention-watch: mentions, bot replies, run activity, review sessions,
-and pause / resume of the cron job. Python stdlib only, bound to 127.0.0.1.
+pause / resume of the cron job, and per-notification triage ("dealt with", follow-up note, optional
+follow-up agent). Python stdlib only, bound to 127.0.0.1.
 
-Never calls Slack itself. Writes are limited to `hermes cron pause|resume|create|remove` and one
-helper script under $HERMES_HOME/scripts/ ("Pause until"). Every SQLite open is read-only.
+Never calls Slack itself. Writes are limited to `hermes cron pause|resume|create|remove`, one
+helper script under $HERMES_HOME/scripts/ ("Pause until"), the triage file
+(SLACK_DASHBOARD_TRIAGE, default $HERMES_HOME/scripts/.slack-dashboard-triage.json) and, on
+"Start agent" only, one run of the follow-up hook. Every SQLite open is read-only.
 
 Run:  python3 dashboard.py [--port 8090] [--job ID ...] [--open]      (--check: inspect and exit)
 """
 
 import argparse
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -20,6 +24,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import webbrowser
 from datetime import datetime
@@ -34,6 +39,7 @@ HOSTS = ("127.0.0.1", "localhost")
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # ids end up in a file name and a bash script
 HEAD = re.compile(r"### Mention \d+ -- (.*) -- from (.*) at (\w{3} \d{4}-\d\d-\d\d \d\d:\d\d)$")
 MAX_HOURS = 24 * 90
+NOTE_MAX, RUNS_MAX, DONE_DAYS, HOOK_TIMEOUT = 4000, 20, 60, 90  # chars, runs, days, seconds
 
 
 class BadRequest(ValueError):
@@ -55,6 +61,30 @@ def sources():
     h = home()
     return {"jobs.json": h / "cron" / "jobs.json", "executions.db": h / "cron" / "executions.db",
             "state.db": h / "state.db", "scripts dir": h / "scripts"}
+
+
+def dotenv_path():
+    return Path(os.path.expanduser(os.environ.get("HERMES_DOTENV") or home() / ".env"))
+
+
+def cfg(name):
+    """Process env first, then <HERMES_HOME>/.env (same parsing as watch_mentions.env)."""
+    if os.environ.get(name):
+        return os.environ[name]
+    try:
+        with open(dotenv_path()) as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith(name + "="):
+                    return line.split("=", 1)[1].strip().strip("'\"") or None
+    except OSError:
+        pass
+    return None
+
+
+def triage_path():
+    return Path(os.path.expanduser(
+        cfg("SLACK_DASHBOARD_TRIAGE") or home() / "scripts" / ".slack-dashboard-triage.json"))
 
 
 def ro(path):
@@ -143,7 +173,8 @@ def job_status(job, jobs):
 def status(ids=None):
     jobs = load_jobs()
     return {"jobs": [job_status(j, jobs) for j in watched_jobs(jobs, ids)],
-            "now": datetime.now().astimezone().isoformat(timespec="seconds")}
+            "followup_agent": followup_agent(),
+            "now": _now()}
 
 
 def _pick(job_id, ids):
@@ -162,7 +193,8 @@ def _pick(job_id, ids):
 def parse_mentions(text):
     """Mention blocks of a `watch_mentions.py --digest` output embedded in a cron prompt. Hermes
     fences the script output, so parsing runs from the `NEW MENTIONS:` header to the closing
-    fence and never reads the prompt after it."""
+    fence and never reads the prompt after it. `block` is the raw text of the block (header
+    line to the next header or the fence, thread lines included)."""
     out, cur, in_text, started = [], None, False, False
     for line in str(text or "").splitlines():
         if not started:
@@ -173,12 +205,14 @@ def parse_mentions(text):
         m = HEAD.match(line)
         if m:
             cur = {"channel": m[1], "sender": m[2], "at": m[3], "permalink": "", "text": "",
-                   "reacted": "", "review": ""}
+                   "reacted": "", "review": "", "block": line}
             out.append(cur)
             in_text = False
-        elif cur is None:
             continue
-        elif line.startswith("Mention: "):
+        if cur is None:
+            continue
+        cur["block"] += "\n" + line
+        if line.startswith("Mention: "):
             cur["text"], in_text = line[9:], True
         elif in_text and line.startswith("    "):
             cur["text"] += "\n" + line[4:]
@@ -190,6 +224,8 @@ def parse_mentions(text):
                 cur["reacted"] = line[9:]
             elif line.startswith("review: "):
                 cur["review"] = (cur["review"] + "\n" + line[8:]).strip()
+    for cur in out:
+        cur["block"] = cur["block"].rstrip()
     return out
 
 
@@ -242,15 +278,199 @@ def _when(at):
 
 def mentions(job_id=None, hours=24, ids=None, now=None):
     since = (time.time() if now is None else now) - float(hours) * 3600
-    seen, items = set(), []
+    seen, items, store = set(), [], load_triage()
     for run in _runs(job_id, ids, since):
         for m in run["mentions"]:
-            key = m["permalink"] or (m["channel"], m["sender"], m["at"], m["text"])
+            key = mention_key(m)
             if key not in seen:  # newest run wins: it carries the latest Reacted/review lines
                 seen.add(key)
-                items.append({**m, "session_id": run["session_id"]})
+                items.append({**m, "session_id": run["session_id"], "key": key,
+                              "triage": store.get(key)})
     items.sort(key=lambda m: _when(m["at"]), reverse=True)
     return {"items": items}
+
+
+# --- triage: "dealt with" and follow-up, the dashboard's own store -----------------------------
+
+TRIAGE_LOCK = threading.Lock()  # around every read-modify-write of the store
+STARTING = set()  # keys with a follow-up hook in flight (guarded by TRIAGE_LOCK)
+
+
+def _now():
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def mention_key(m):
+    """The mention's https permalink, else a hash of what identifies it."""
+    link = str(m.get("permalink") or "")
+    if link.startswith("https://"):
+        return link
+    raw = "|".join(str(m.get(k) or "") for k in ("channel", "sender", "at", "text"))
+    return "h:" + hashlib.sha1(raw.encode()).hexdigest()[:16]
+
+
+def load_triage():
+    """{key: entry}. A missing, unreadable or malformed file is an empty store: the page never
+    fails on it."""
+    try:
+        items = json.loads(triage_path().read_text())["items"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    ok = isinstance(items, dict) and all(
+        isinstance(e, dict) and isinstance(e.get("runs", []), list) for e in items.values())
+    return items if ok else {}
+
+
+def save_triage(items):
+    """Atomic (temp file + os.replace), mode 600, never through a symlink. Drops done items
+    that were not touched for DONE_DAYS."""
+    cutoff = time.time() - DONE_DAYS * 86400
+
+    def keep(e):
+        try:
+            return not e.get("done") or datetime.fromisoformat(e["updated_at"]).timestamp() >= cutoff
+        except (KeyError, TypeError, ValueError):
+            return True
+
+    path = triage_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")  # one writer at a time (TRIAGE_LOCK)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        os.fchmod(fd, 0o600)
+        json.dump({"version": 1, "items": {k: e for k, e in items.items() if keep(e)}}, f,
+                  indent=1)
+    os.replace(tmp, path)
+
+
+def _update(key, change):
+    """Read-modify-write of one entry under the lock; returns the saved entry."""
+    with TRIAGE_LOCK:
+        items = load_triage()
+        e = {"done": False, "done_at": None, "note": "", "followup": False, "updated_at": None,
+             "runs": [], **items.get(key, {})}
+        change(e)
+        e["updated_at"] = _now()
+        items[key] = e
+        save_triage(items)
+        return e
+
+
+def _mention(key, ids):
+    """The mention with this key among everything the bot was given in MAX_HOURS, or None."""
+    if not isinstance(key, str) or not key:
+        return None
+    return next((m for m in mentions(None, MAX_HOURS, ids)["items"] if m["key"] == key), None)
+
+
+def _check_note(note):
+    if note is not None and (not isinstance(note, str) or len(note) > NOTE_MAX):
+        raise BadRequest(f"note must be text of at most {NOTE_MAX} characters")
+
+
+def set_triage(key, done=None, note=None, followup=None, ids=None):
+    if any(v is not None and not isinstance(v, bool) for v in (done, followup)):
+        raise BadRequest("done and followup must be true or false")
+    _check_note(note)
+    if done is None and note is None and followup is None:
+        raise BadRequest("nothing to change")
+    # a key is accepted only if the store has it or a mention carries it: no arbitrary key spam
+    if not (isinstance(key, str) and key in load_triage()) and _mention(key, ids) is None:
+        raise BadRequest("unknown key")
+
+    def change(e):
+        if done is not None and done != bool(e["done"]):
+            e["done"], e["done_at"] = done, _now() if done else None
+        if note is not None:
+            e["note"] = note
+        if followup is not None:
+            e["followup"] = followup
+
+    return {"ok": True, "key": key, "triage": _update(key, change)}
+
+
+def _hook():
+    """(argv, label) of the follow-up hook, or (None, ""): SLACK_DASHBOARD_FOLLOWUP_CMD (split
+    like a shell would, run without one), else the bundled spawner when SLACK_REVIEW_AGENT is set."""
+    try:
+        argv = shlex.split(cfg("SLACK_DASHBOARD_FOLLOWUP_CMD") or "")
+    except ValueError:  # unbalanced quote: as if unset
+        argv = []
+    if argv:
+        script = len(argv) > 1 and os.path.basename(argv[0]).startswith("python") \
+            and not argv[1].startswith("-")
+        return argv, os.path.basename(argv[1 if script else 0])
+    agent = cfg("SLACK_REVIEW_AGENT")
+    if agent:
+        return [sys.executable, str(HERE / "review_spawn.py"), "--followup"], agent
+    return None, ""
+
+
+def followup_cmd():
+    return _hook()[0]
+
+
+def followup_agent():
+    argv, label = _hook()
+    return {"configured": bool(argv), "label": label}
+
+
+def _run_hook(argv, req):
+    """One hook run (argv list, no shell, request as JSON on stdin) -> the fields of a run. The
+    last non-empty stdout line must be a JSON object; anything else, or a non-zero exit, is a
+    failed run whose message is the tail of stderr/stdout."""
+    run = {"ok": False, "session": None, "resume": None, "log": None}
+    try:
+        r = subprocess.run(argv, input=json.dumps(req), capture_output=True, text=True,
+                           timeout=HOOK_TIMEOUT,
+                           env={**os.environ, "HERMES_DOTENV": str(dotenv_path())})
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {**run, "message": f"follow-up hook: {e}"[:500]}
+    try:
+        out = json.loads(next((l for l in reversed(r.stdout.splitlines()) if l.strip()), ""))
+    except ValueError:
+        out = None
+    if r.returncode != 0 or not isinstance(out, dict):
+        return {**run, "message": (r.stderr.strip() or r.stdout.strip()
+                                   or f"exit {r.returncode}")[-500:]}
+    text = {k: out[k] if isinstance(out.get(k), str) and out[k] else None
+            for k in ("session", "resume", "log", "message")}
+    ok = out.get("ok") is True
+    return {**run, **text, "ok": ok,
+            "message": (text["message"] or ("started" if ok else "failed"))[:500]}
+
+
+def followup(key, note=None, ids=None):
+    """Save the note + follow-up flag, run the hook once, record the run."""
+    argv = followup_cmd()
+    if not argv:
+        raise BadRequest("no follow-up agent configured: set SLACK_DASHBOARD_FOLLOWUP_CMD or"
+                         " SLACK_REVIEW_AGENT")
+    _check_note(note)
+    m = _mention(key, ids)
+    if m is None:
+        raise BadRequest("unknown key")
+    with TRIAGE_LOCK:
+        if key in STARTING:  # a double click must not start two agents
+            raise BadRequest("a follow-up for this notification is already starting")
+        STARTING.add(key)
+    try:
+        def flag(e):
+            e["followup"] = True
+            if note is not None:
+                e["note"] = note
+
+        entry = _update(key, flag)
+        session = next((r["session"] for r in reversed(entry["runs"])
+                        if isinstance(r, dict) and r.get("ok") and r.get("session")), None)
+        run = {"at": _now(), **_run_hook(argv, {
+            "key": key, **{k: m[k] for k in ("permalink", "channel", "sender", "at", "block")},
+            "note": entry["note"], "session": session})}  # the lock is not held while it runs
+        entry = _update(key, lambda e: e.update(runs=[*e["runs"], run][-RUNS_MAX:]))
+    finally:
+        with TRIAGE_LOCK:
+            STARTING.discard(key)
+    return {"ok": run["ok"], "message": run["message"], "triage": entry}
 
 
 # --- run activity ------------------------------------------------------------------------------
@@ -493,7 +713,7 @@ class Handler(BaseHTTPRequestHandler):
     def _post(self, path, q, ids):
         if path == "/api/live":
             return self._send(200, live(q.get("hours", [None])[0]))
-        if path != "/api/control":
+        if path not in ("/api/control", "/api/triage", "/api/followup"):
             return self._send(404, {"error": "not found"})
         try:
             n = int(self.headers.get("Content-Length") or 0)
@@ -502,6 +722,11 @@ class Handler(BaseHTTPRequestHandler):
             body = None
         if not isinstance(body, dict):
             raise BadRequest("body must be a JSON object")
+        if path == "/api/triage":
+            return self._send(200, set_triage(body.get("key"), body.get("done"), body.get("note"),
+                                              body.get("followup"), ids))
+        if path == "/api/followup":
+            return self._send(200, followup(body.get("key"), body.get("note"), ids))
         return self._send(200, control(body.get("job"), body.get("action"), body.get("until"), ids))
 
     def do_GET(self):
@@ -533,6 +758,10 @@ def check(ids=None):
         lines.append(f"{name + ':':15} {_tilde(path)} ({'found' if path.exists() else 'MISSING'})")
     hb = hermes_bin()
     lines.append(f"hermes bin:     {_tilde(hb)} ({'found' if os.path.exists(hb) else 'MISSING'})")
+    lines.append(f"triage store:   {_tilde(triage_path())}"
+                 f" ({'found' if triage_path().exists() else 'not written yet'})")
+    agent = followup_agent()
+    lines.append(f"follow-up:      {agent['label'] if agent['configured'] else 'no agent configured'}")
     jobs = status(ids)["jobs"]
     lines.append(f"watched jobs:   {len(jobs)}")
     for j in jobs:
@@ -626,7 +855,7 @@ h1, h2, h3, p { margin: 0; }
 a { color: var(--accent); text-decoration: none; text-underline-offset: 3px; }
 a:hover, a:focus-visible { text-decoration: underline; }
 
-button, input, select { font: inherit; color: var(--ink); }
+button, input, select, textarea { font: inherit; color: var(--ink); }
 button, select, input[type=datetime-local], input[type=search] {
   min-height: 36px; padding: 6px 14px; background: var(--paper); border: 1px solid var(--edge);
   border-radius: 6px; transition: background-color 150ms ease-out, border-color 150ms ease-out; }
@@ -640,6 +869,12 @@ button.primary:hover:not(:disabled), button.primary:active:not(:disabled) {
   background: var(--fill-hi); border-color: var(--fill-hi); }
 input::placeholder { color: var(--ink-2); opacity: 1; }
 input[type=checkbox] { width: 16px; height: 16px; margin: 0; }
+textarea { display: block; width: 100%; min-height: 5.5em; padding: 8px 12px; background: var(--paper);
+           border: 1px solid var(--edge); border-radius: 6px; resize: vertical; }
+button.link { min-height: 0; padding: 4px 0; background: none; border: 0; border-radius: 0;
+              color: var(--accent); }
+button.link:hover:not(:disabled), button.link:active:not(:disabled) {
+  background: none; text-decoration: underline; text-underline-offset: 3px; }
 label { display: inline-flex; align-items: center; gap: 8px; }
 @media (width <= 640px) {
   button, select, input[type=datetime-local], input[type=search] { min-height: 44px; }
@@ -715,12 +950,27 @@ h2 span { font-weight: 400; color: var(--ink-2); }
 .extra { margin-top: 4px; color: var(--ink-2); font-size: 0.8125rem; overflow-wrap: anywhere; }
 .at { text-align: right; color: var(--ink-2); }
 .at a { display: block; }
+/* triage rows: a leading "dealt with" checkbox; done rows recede to ink-2, never struck through */
+.row.tri { grid-template-columns: 24px 160px 240px minmax(0, 1fr) 140px; }
+.tick { align-self: start; padding: 4px 4px 4px 0; cursor: pointer; }
+.row.done .who, .row.done .txt { color: var(--ink-2); }
+.extra.one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.at button { display: block; margin-left: auto; }
+.panel { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule); }
+.btns { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+.runs { margin: 12px 0 0; padding: 0; list-style: none; font-size: 0.8125rem; }
+.runs li { padding: 8px 0; border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
+.runs code { padding: 1px 4px; border-radius: 3px; background: var(--band); font: 0.8125rem var(--mono); }
 @media (width <= 1000px) { .row { grid-template-columns: 120px 160px minmax(0, 1fr) 130px; } }
+@media (width <= 1000px) { .row.tri { grid-template-columns: 24px 120px 160px minmax(0, 1fr) 130px; } }
 @media (width <= 640px) {
   .row { grid-template-columns: minmax(0, 1fr) auto; }
   .row .src, .row .body { grid-column: 1 / -1; }
   .row .at { grid-row: 1; grid-column: 2; }
   .at a { display: inline; margin-left: 10px; }
+  .row.tri { grid-template-columns: 24px minmax(0, 1fr) auto; }
+  .row.tri .at { grid-column: 3; }
+  .at button { display: inline; margin-left: 10px; }
 }
 
 /* bot replies: pages, not cards */
@@ -832,6 +1082,10 @@ const HM = new Intl.DateTimeFormat('en-GB', {hour: '2-digit', minute: '2-digit',
 const openRuns = new Set();
 const shown = {};
 let tab = 'notifications', replyLimit = 50;
+// Notifications state that must survive a repaint and the 30 s refresh: open follow-up panels,
+// unsaved textarea drafts, keys with an agent starting, open folds; uids gives DOM ids for keys.
+const openPanels = new Set(), drafts = new Map(), busy = new Set(), openFolds = new Set(), uids = new Map();
+let mentionItems = null, agent = {configured: false, label: ''};
 
 function el(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -951,6 +1205,8 @@ async function loadStatus(force) {
   if (!force && document.activeElement && document.activeElement.matches('#jobs input')) return tick();
   try {
     const s = await api('/api/status');
+    const a = s.followup_agent || {configured: false, label: ''};
+    if (JSON.stringify(a) !== JSON.stringify(agent)) { agent = a; paintMentions(); }
     paint('jobs', JSON.stringify(s.jobs), () => s.jobs.length ? s.jobs.map(jobRow) : empty(
       'No slack-mention cron job found. Create one (see SKILL.md) or start the dashboard with --job <id>.'));
     $('updated').textContent = 'Updated ' + HM.format(new Date());
@@ -976,48 +1232,172 @@ function collapse(items) {
   return [...groups.values()];
 }
 const asksYou = g => g.some(x => /\?/.test(x.text || '') || !!x.review || /eyes/.test(x.reacted || ''));
-function mentionRow(g) {
-  const m = g[0], n = g.length;
+// --- triage: the "dealt with" checkbox and the follow-up panel
+const BLANK = {done: false, done_at: null, note: '', followup: false, runs: []};
+const tri = m => m.triage || BLANK;
+const uid = k => uids.get(k) || uids.set(k, uids.size + 1).get(k);
+const isDone = g => g.every(x => tri(x).done);
+const isFollow = g => !isDone(g) && g.some(x => tri(x).followup);
+const noteOf = g => tri(g.find(x => tri(x).note) || g[0]).note || '';
+// Optimistic: the page changes at once; a failed save puts it back and says why.
+async function saveTriage(keys, change, okMsg) {
+  const old = new Map((mentionItems || []).filter(m => keys.includes(m.key)).map(m => [m, m.triage]));
+  for (const m of old.keys()) m.triage = {...tri(m), ...change};
+  paintMentions();
+  let ok = true;
+  try {
+    for (const key of keys) await post('/api/triage', {key, ...change});
+    flash(okMsg);
+  } catch (e) {
+    ok = false;
+    for (const [m, t] of old) m.triage = t;
+    paintMentions();
+    flash('Could not save: ' + e.message, true);
+  }
+  await loadMentions(true);
+  return ok;
+}
+async function startAgent(key, note) {
+  busy.add(key);
+  paintMentions();
+  flash('Starting the agent. This can take up to 90 seconds.');
+  try {
+    const r = await post('/api/followup', {key, note});
+    drafts.delete(key);
+    flash(r.ok ? 'Agent: ' + r.message : 'Agent did not start: ' + r.message, !r.ok);
+  } catch (e) {
+    flash('Follow-up failed: ' + e.message, true);
+  }
+  busy.delete(key);
+  await loadMentions(true);
+  paintMentions();
+}
+function runItem(r) {
+  const code = r.resume ? el('code', null, r.resume) : null;
+  const copy = code ? el('button', {type: 'button', class: 'link', 'aria-label': 'Copy resume command'}, 'Copy') : null;
+  if (copy) copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(r.resume);
+      flash('Resume command copied.');
+    } catch (e) {  // no clipboard access: select the command so one keystroke copies it
+      getSelection().selectAllChildren(code);
+      flash('Could not reach the clipboard. The command is selected: copy it with the keyboard.', true);
+    }
+  });
+  return el('li', null, el('span', {class: 'num'}, when(r.at)), ' \u00b7 ',
+    el('span', {class: r.ok ? 'ok' : 'err'}, r.ok ? 'ok' : 'failed'), ' \u00b7 ', String(r.message || ''),
+    r.session ? el('span', {class: 'mono'}, ' \u00b7 ' + r.session) : null,
+    code ? el('div', null, code, ' ', copy) : null);
+}
+function panel(g, id, label) {
+  const key = g[0].key, keys = g.map(x => x.key);
+  const runs = g.flatMap(x => tri(x).runs || []).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const ta = el('textarea', {id: 'ta-' + id, rows: 3, maxlength: 4000, 'aria-label': 'Follow-up note: ' + label,
+    placeholder: 'A note to yourself. "Start agent" sends it as the instruction.'});
+  ta.value = drafts.has(key) ? drafts.get(key) : noteOf(g);
+  ta.addEventListener('input', () => drafts.set(key, ta.value));
+  const btn = (text, name, fn) => {
+    const b = el('button', {type: 'button', id: name + '-' + id}, text);
+    b.addEventListener('click', fn);
+    return b;
+  };
+  const save = btn('Save', 'fs', async () => {
+    if (await saveTriage(keys, {followup: true, note: ta.value}, 'Follow-up saved.')) drafts.delete(key);
+  });
+  const start = agent.configured ? btn(runs.some(r => r.ok && r.session) ? 'Resume agent' : 'Start agent', 'fa',
+    () => startAgent(key, ta.value)) : null;
+  if (start && busy.has(key)) {
+    start.disabled = true;
+    start.setAttribute('aria-busy', 'true');
+  }
+  const clear = btn('Clear', 'fc', () => saveTriage(keys, {followup: false}, 'Follow-up cleared. The note is kept.'));
+  return el('div', {class: 'panel', id: 'fp-' + id}, ta, el('div', {class: 'btns'}, save, start, clear),
+    el('p', {class: 'extra'}, agent.configured ? 'Agent: ' + agent.label
+      : 'No follow-up agent is configured. Set SLACK_DASHBOARD_FOLLOWUP_CMD or SLACK_REVIEW_AGENT to get "Start agent".'),
+    runs.length ? el('ul', {class: 'runs', 'aria-label': 'Agent runs, newest first'}, ...runs.map(runItem)) : null);
+}
+// live: a Notifications row (checkbox + follow-up); Bot replies rows stay read-only.
+function mentionRow(g, live) {
+  const m = g[0], n = g.length, label = m.sender + ', ' + at(m.at);
   const reacted = (g.find(x => x.reacted) || m).reacted, review = (g.find(x => x.review) || m).review;
   const links = g.filter(x => typeof x.permalink === 'string' && x.permalink.startsWith('https://'));
-  return el('article', {class: 'row'},
+  const id = live ? uid(m.key) : 0, open = live && openPanels.has(m.key), note = live ? noteOf(g) : '';
+  let tick = null, more = null;
+  if (live) {
+    const cb = el('input', {type: 'checkbox', id: 'cb-' + id, 'aria-label': 'Dealt with: ' + label});
+    cb.checked = isDone(g);  // a collapsed group ("sent twice") toggles every key in it
+    cb.addEventListener('change', () => saveTriage(g.map(x => x.key), {done: cb.checked},
+      cb.checked ? 'Marked as dealt with: moved to Done.' : 'Moved back out of Done.'));
+    tick = el('label', {class: 'tick'}, cb);
+    more = el('button', {type: 'button', class: 'link', id: 'fu-' + id, 'aria-expanded': String(open)}, 'Follow up');
+    more.addEventListener('click', () => {
+      if (open) openPanels.delete(m.key); else openPanels.add(m.key);
+      paintMentions();
+      $(open ? 'fu-' + id : 'ta-' + id).focus();
+    });
+  }
+  return el('article', {class: 'row' + (live ? ' tri' : '') + (live && isDone(g) ? ' done' : '')}, tick,
     el('span', {class: 'who'}, m.sender), el('span', {class: 'src'}, m.channel),
     el('div', {class: 'body'},
       el('p', {class: 'txt'}, asksYou(g) ? el('span', {class: 'ask caps'}, 'Asks you') : null, m.text || '(no text)'),
       n > 1 ? el('p', {class: 'extra'}, n === 2 ? 'sent twice' : 'sent ' + n + ' times') : null,
       reacted ? el('p', {class: 'extra'}, 'Reacted: ' + reacted) : null,
-      review ? el('p', {class: 'extra mono'}, 'review: ' + review) : null),
+      review ? el('p', {class: 'extra mono'}, 'review: ' + review) : null,
+      note && !open ? el('p', {class: 'extra one'}, 'Follow-up: ' + note) : null,
+      open ? panel(g, id, label) : null),
     el('span', {class: 'at num'}, at(m.at), ...links.map((x, i) => el('a', {href: x.permalink,
-      target: '_blank', rel: 'noopener noreferrer', 'aria-label': 'Open in Slack: ' + m.sender + ', '
-      + at(m.at) + (links.length > 1 ? ' (' + (i + 1) + ' of ' + links.length + ')' : '')},
-      links.length > 1 ? 'Open ' + (i + 1) : 'Open'))));
+      target: '_blank', rel: 'noopener noreferrer', 'aria-label': 'Open in Slack: ' + label
+      + (links.length > 1 ? ' (' + (i + 1) + ' of ' + links.length + ')' : '')},
+      links.length > 1 ? 'Open ' + (i + 1) : 'Open')), more));
 }
-// Two groups, newest first: what asks the owner something, then the rest; bare "(no comment)"
-// pings fold into one quiet line at the end.
+// Newest first in each group: "Follow up" (flagged, not done), what asks the owner something, the
+// rest; bare "(no comment)" pings fold into one quiet line, dealt-with rows into "Done (n)".
 function mentionGroups(items) {
   const sum = gs => gs.reduce((a, g) => a + g.length, 0);
   const head = (text, gs) => el('h3', {class: 'group'}, text, el('span', {class: 'count num'}, String(sum(gs))));
+  const row = g => mentionRow(g, true);
+  const fold = (name, text, gs) => {
+    const d = el('details', {class: 'fold'}, el('summary', null, text), ...gs.map(row));
+    d.open = openFolds.has(name);
+    d.addEventListener('toggle', () => d.open ? openFolds.add(name) : openFolds.delete(name));
+    return d;
+  };
   const groups = collapse(items).sort((a, b) => (b[0].at || '').slice(4).localeCompare((a[0].at || '').slice(4)));
-  const ask = groups.filter(asksYou), rest = groups.filter(g => !asksYou(g));
+  const done = groups.filter(isDone), follow = groups.filter(isFollow);
+  const open = groups.filter(g => !isDone(g) && !isFollow(g));
+  const ask = open.filter(asksYou), rest = open.filter(g => !asksYou(g));
   const bare = rest.filter(g => g[0].text === '(no comment)'), other = rest.filter(g => g[0].text !== '(no comment)');
-  const out = [head('Asks you', ask)];
-  out.push(...(ask.length ? ask.map(mentionRow) : [empty('Nothing is asking you in this window.')]));
-  if (rest.length) out.push(head('Everything else', rest), ...other.map(mentionRow));
+  const out = follow.length ? [head('Follow up', follow), ...follow.map(row)] : [];
+  out.push(head('Asks you', ask));
+  out.push(...(ask.length ? ask.map(row) : [empty('Nothing is asking you in this window.')]));
+  if (rest.length) out.push(head('Everything else', rest), ...other.map(row));
   if (bare.length) {
     const n = sum(bare);
-    out.push(el('details', {class: 'fold'}, el('summary', null, n + (n === 1 ? ' notification' : ' notifications')
-      + ' with no comment'), ...bare.map(mentionRow)));
+    out.push(fold('bare', n + (n === 1 ? ' notification' : ' notifications') + ' with no comment', bare));
   }
+  if (done.length) out.push(fold('done', 'Done (' + sum(done) + ')', done));
   return out;
 }
-async function loadMentions() {
-  const sel = $('win');
+function paintMentions() {
+  if (!mentionItems) return;
+  const sel = $('win'), a = document.activeElement, focus = a && $('mentions').contains(a) ? a.id : '';
+  const caret = focus && a.matches('textarea') ? [a.selectionStart, a.selectionEnd] : null;
+  count('notifications', mentionItems.length);
+  paint('mentions', JSON.stringify([mentionItems, agent, [...openPanels], [...busy]]), () => mentionItems.length
+    ? mentionGroups(mentionItems)
+    : empty('No mentions reached the bot in this window (' + sel.selectedOptions[0].textContent.toLowerCase()
+      + '). "Fetch live from Slack" asks Slack directly.'));
+  if (focus && $(focus) && document.activeElement !== $(focus)) {  // the repaint replaced it
+    $(focus).focus();
+    if (caret) $(focus).setSelectionRange(...caret);
+  }
+}
+async function loadMentions(force) {
+  // the timed refresh never rebuilds the list under a note being typed
+  if (!force && document.activeElement && document.activeElement.matches('#mentions textarea')) return;
   try {
-    const d = await api('/api/mentions?hours=' + sel.value);
-    count('notifications', d.items.length);
-    paint('mentions', JSON.stringify(d.items), () => d.items.length ? mentionGroups(d.items)
-      : empty('No mentions reached the bot in this window (' + sel.selectedOptions[0].textContent.toLowerCase()
-        + '). "Fetch live from Slack" asks Slack directly.'));
+    mentionItems = (await api('/api/mentions?hours=' + $('win').value)).items;
+    paintMentions();
   } catch (e) { fail('mentions', 'mentions', e); }
 }
 async function fetchLive() {
@@ -1080,7 +1460,7 @@ function markdown(text) {
 function runCard(r) {
   const n = r.mentions.length;
   const d = el('details', null, el('summary', null, n + (n === 1 ? ' mention' : ' mentions') + ' in this run'),
-    ...collapse(r.mentions).map(mentionRow));
+    ...collapse(r.mentions).map(g => mentionRow(g)));
   d.open = openRuns.has(r.session_id);
   d.addEventListener('toggle', () => d.open ? openRuns.add(r.session_id) : openRuns.delete(r.session_id));
   return el('article', {class: 'run'},
