@@ -410,17 +410,23 @@ def _edit(change):
         return out
 
 
-def _update(key, change):
-    """Change one triage entry; returns the saved entry."""
-    def go(items, fus):
-        e = {"done": False, "done_at": None, "note": "", "followup": False, "updated_at": None,
-             "runs": [], **items.get(key, {})}
-        change(e)
-        e["updated_at"] = _now()
-        items[key] = e
-        return e
+def root_key(key, fus):
+    """The source a key hangs on: follows a follow-up's source_key while it is "f:<id>". A
+    missing follow-up or a cycle (bad store) ends on an "f:" key, which is no source."""
+    for _ in range(50):
+        f = fus.get(key[2:]) if isinstance(key, str) and key.startswith("f:") else None
+        if f is None:
+            break
+        key = f.get("source_key")
+    return key
 
-    return _edit(go)
+
+def _mark(e, done):
+    """Set done on a triage entry or a follow-up; True when that changed it."""
+    if done == bool(e.get("done")):
+        return False
+    e.update(done=done, done_at=_now() if done else None, updated_at=_now())
+    return True
 
 
 def _set_followup(fid, **fields):
@@ -475,31 +481,55 @@ def _check_note(note):
 
 
 def set_triage(key, done=None, note=None, followup=None, ids=None):
+    """Change one key. "Dealt with" is kept in step between a source (mention or bot reply) and
+    its follow-ups: ticking a source ticks every follow-up under it; ticking the last open
+    follow-up of a source ticks the source. Unticking only unticks the key itself. `changed`
+    lists every key whose done value this call flipped."""
     if any(v is not None and not isinstance(v, bool) for v in (done, followup)):
         raise BadRequest("done and followup must be true or false")
     _check_note(note)
     if done is None and note is None and followup is None:
         raise BadRequest("nothing to change")
-    if isinstance(key, str) and key.startswith("f:"):  # a follow-up: only "dealt with"
-        f = None if done is None or note is not None or followup is not None else \
-            _set_followup(key[2:], done=done, done_at=_now() if done else None)
-        if f is None:
-            raise BadRequest("unknown key")
-        return {"ok": True, "key": key, "triage": f}
+    is_fu = isinstance(key, str) and key.startswith("f:")  # a follow-up: only "dealt with"
+    if is_fu and (done is None or note is not None or followup is not None):
+        raise BadRequest("unknown key")
     # a key is accepted only if the store has it or a mention / bot reply carries it: no
     # arbitrary key spam
-    if not (isinstance(key, str) and key in load_triage()) and _target(key, ids) is None:
+    if not is_fu and not (isinstance(key, str) and key in load_triage()) \
+            and _target(key, ids) is None:
         raise BadRequest("unknown key")
 
-    def change(e):
-        if done is not None and done != bool(e["done"]):
-            e["done"], e["done_at"] = done, _now() if done else None
-        if note is not None:
-            e["note"] = note
-        if followup is not None:
-            e["followup"] = followup
+    def go(items, fus):
+        def entry(k):
+            items[k] = {"done": False, "done_at": None, "note": "", "followup": False,
+                        "updated_at": None, "runs": [], **items.get(k, {})}
+            return items[k]
 
-    return {"ok": True, "key": key, "triage": _update(key, change)}
+        changed = []
+        if is_fu:
+            e = fus.get(key[2:])
+            if e is None:
+                raise BadRequest("unknown key")
+        else:
+            e = entry(key)
+            if note is not None:
+                e["note"] = note
+            if followup is not None:
+                e["followup"] = followup
+        if done is not None and _mark(e, done):
+            changed.append(key)
+        e["updated_at"] = _now()
+        if done:
+            root = root_key(key, fus)
+            under = [fid for fid in fus if root_key("f:" + fid, fus) == root]
+            if not is_fu:
+                changed += ["f:" + fid for fid in under if _mark(fus[fid], True)]
+            elif isinstance(root, str) and root and not root.startswith("f:") \
+                    and all(fus[fid].get("done") for fid in under) and _mark(entry(root), True):
+                changed.append(root)
+        return {"ok": True, "key": key, "triage": e, "changed": changed}
+
+    return _edit(go)
 
 
 def _argv(name):
@@ -1427,6 +1457,7 @@ tbody tr:hover { background: var(--wash); }
         <option value="168" selected>Last 7 days</option><option value="720">Last 30 days</option>
       </select>
     </label>
+    <label><input type="checkbox" class="today"> Today only</label>
     <button type="button" id="live">Fetch live from Slack</button>
     <span class="quiet">Mentions the bot was given. A live fetch asks Slack directly.</span>
   </div>
@@ -1439,6 +1470,7 @@ tbody tr:hover { background: var(--wash); }
     <input type="search" id="q" placeholder="Search replies and mentions" aria-label="Search replies and mentions">
     <label><input type="checkbox" id="silent"> Show silent runs</label>
     <label><input type="checkbox" id="hidedone"> Hide done</label>
+    <label><input type="checkbox" class="today"> Today only</label>
   </div>
   <div id="replies"><div class="skel" role="status"><span class="vh">Loading replies…</span><i></i><i></i><i></i></div></div>
 </section>
@@ -1446,6 +1478,7 @@ tbody tr:hover { background: var(--wash); }
 <section role="tabpanel" id="panel-followups" aria-labelledby="tab-followups" tabindex="0" hidden>
   <div class="tools">
     <label><input type="checkbox" id="hidedone-f"> Hide done</label>
+    <label><input type="checkbox" class="today"> Today only</label>
     <span class="quiet">What you asked and the agent sessions you started, newest first. The count is what is not done.</span>
   </div>
   <div id="followups"><div class="skel" role="status"><span class="vh">Loading follow-ups…</span><i></i><i></i><i></i></div></div>
@@ -1474,6 +1507,11 @@ const HM = new Intl.DateTimeFormat('en-GB', {hour: '2-digit', minute: '2-digit',
 const openRuns = new Set();
 const shown = {};
 let tab = 'notifications', replyLimit = 50;
+// "Today only": one switch for Notifications, Bot replies and Follow-ups, kept across reloads.
+let todayOnly = false;
+try { todayOnly = localStorage.getItem('smw-today') === '1'; } catch (e) { /* no storage: off */ }
+const midnight = () => new Date().setHours(0, 0, 0, 0);  // the browser's local day
+const isToday = v => (v instanceof Date ? +v : Date.parse(v)) >= midnight();
 // Triage state that must survive a repaint and the 30 s refresh: open follow-up panels (by DOM id:
 // a mention shows on both tabs), textarea drafts, sources with the thread box unticked and sources
 // with a follow-up being sent (by triage key), open folds; uids gives DOM ids for keys.
@@ -1613,9 +1651,13 @@ async function loadStatus(force) {
 }
 
 // --- notifications
-function at(s) {  // "Fri 2026-11-20 15:11" as written by the digest script
+function atDate(s) {  // "Fri 2026-11-20 15:11" as written by the digest script
   const m = /^\w{3} (\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d)$/.exec(s || '');
-  return m ? when(new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5])) : String(s || '-');
+  return m ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5]) : null;
+}
+function at(s) {
+  const d = atDate(s);
+  return d ? when(d) : String(s || '-');
 }
 // Exact repeats (same sender, source, text and minute) become one row; every permalink stays.
 function collapse(items) {
@@ -1658,7 +1700,10 @@ async function saveTriage(keys, change, okMsg) {
   repaint();
   let ok = true;
   try {
-    for (const key of keys) await post('/api/triage', {key, ...change});
+    const flipped = [];  // the server keeps a source and its follow-ups in step
+    for (const key of keys) flipped.push(...((await post('/api/triage', {key, ...change})).changed || []));
+    if ('done' in change) for (const x of holders(flipped)) x.triage = {...tri(x), done: change.done};
+    repaint();
     flash(okMsg);
   } catch (e) {
     ok = false;
@@ -1835,8 +1880,10 @@ function mentionGroups(items) {
 function paintMentions() {
   if (!mentionItems) return;
   count('notifications', mentionItems.length);
-  keepFocus('mentions', () => paint('mentions', JSON.stringify([mentionItems, agent, asker, followData, [...openPanels], [...busy]]),
-    () => mentionItems.length ? mentionGroups(mentionItems)
+  const items = todayOnly ? mentionItems.filter(m => { const d = atDate(m.at); return d && isToday(d); }) : mentionItems;
+  keepFocus('mentions', () => paint('mentions', JSON.stringify([items, todayOnly, agent, asker, followData, [...openPanels], [...busy]]),
+    () => items.length ? mentionGroups(items)
+      : todayOnly ? empty('Nothing today yet.')
       : empty('No mentions reached the bot in this window (' + $('win').selectedOptions[0].textContent.toLowerCase()
         + '). "Fetch live from Slack" asks Slack directly.')));
 }
@@ -1844,7 +1891,10 @@ async function loadMentions(force) {
   // the timed refresh never rebuilds the list under a note being typed
   if (!force && document.activeElement && document.activeElement.matches('#mentions textarea')) return;
   try {
-    mentionItems = (await api('/api/mentions?hours=' + $('win').value)).items;
+    // "Today only" keeps a window shorter than a day; a longer one always reaches back to midnight
+    const win = +$('win').value;
+    const hours = todayOnly && win >= 24 ? Math.max(win, Math.ceil((Date.now() - midnight()) / 3600000)) : win;
+    mentionItems = (await api('/api/mentions?hours=' + hours)).items;
     paintMentions();
   } catch (e) { fail('mentions', 'mentions', e); }
 }
@@ -1925,16 +1975,18 @@ function runCard(r) {
 function paintReplies() {
   if (!replyData) return;
   const d = replyData, silent = $('silent').checked, hide = $('hidedone').checked;
-  const items = d.items.filter(r => (silent || !r.silent) && !(hide && tri(r).done));
-  keepFocus('replies', () => paint('replies', JSON.stringify([d, silent, hide, agent, asker, followData, [...openPanels], [...busy]]), () => {
+  const base = todayOnly ? d.items.filter(r => isToday(r.started_at)) : d.items;
+  const items = base.filter(r => (silent || !r.silent) && !(hide && tri(r).done));
+  keepFocus('replies', () => paint('replies', JSON.stringify([d, silent, hide, todayOnly && midnight(), agent, asker, followData, [...openPanels], [...busy]]), () => {
     if (!d.total) return empty(d.q ? 'No run matches "' + d.q + '".' : 'The bot has not replied yet: no cron run has woken the model.');
-    const nSilent = silent ? 0 : d.items.filter(r => r.silent).length, nDone = d.items.length - items.length - nSilent;
-    const hidden = [nSilent && nSilent + ' silent hidden', nDone && nDone + ' done hidden'].filter(Boolean).join(', ');
+    const nSilent = silent ? 0 : base.filter(r => r.silent).length, nDone = base.length - items.length - nSilent;
+    const hidden = [todayOnly && 'today only', nSilent && nSilent + ' silent hidden', nDone && nDone + ' done hidden'].filter(Boolean).join(', ');
     const note = el('p', {class: 'note num'}, 'Showing ' + items.length + ' of ' + d.total + ' runs'
       + (hidden ? ' (' + hidden + ')' : '') + '.');
     const more = el('button', {type: 'button'}, 'Show older runs');
     more.addEventListener('click', () => { replyLimit += 50; loadReplies(true); });
-    return [note, ...items.map(runCard), d.total > d.items.length ? el('p', {class: 'note'}, more) : null]
+    return [note, ...(items.length || !todayOnly ? items.map(runCard) : [empty('Nothing today yet.')]),
+      d.total > d.items.length ? el('p', {class: 'note'}, more) : null]
       .filter(Boolean);
   }));
 }
@@ -1944,6 +1996,12 @@ async function loadReplies(force) {
   const q = $('q').value.trim();
   try {
     const d = await api('/api/replies?limit=' + replyLimit + '&q=' + encodeURIComponent(q));
+    // "Today only": runs come newest first, so load until the oldest one is from before midnight
+    const last = d.items[d.items.length - 1];
+    if (todayOnly && last && isToday(last.started_at) && d.items.length < d.total && replyLimit < 500) {
+      replyLimit = Math.min(500, replyLimit + 50);
+      return loadReplies(force);
+    }
     if (!q) count('replies', d.total);
     replyData = {...d, q};
     paintReplies();
@@ -1953,6 +2011,11 @@ async function loadReplies(force) {
 // --- follow-ups: every Ask and every agent session, grouped into threads, each linked back to
 // what it is about
 const parentOf = (f, byId) => String(f.source_key || '').startsWith('f:') ? byId.get(f.source_key.slice(2)) : null;
+// The follow-up a chain started from (the server's root_key): its source_key is the root source.
+function rootOf(f, byId) {
+  for (let p, i = 0; i < 50 && (p = parentOf(f, byId)); i++) f = p;  // 50 guards a bad store
+  return f;
+}
 // Threads newest activity first, each a list of turns newest first. A thread is one session; a
 // follow-up without a session joins its parent follow-up's thread (so Ask chains group too).
 function fuThreads(items) {
@@ -1985,8 +2048,7 @@ function fuThread(turns, byId) {
   const newest = turns[0], oldest = turns[turns.length - 1];
   // panel state hangs on the oldest turn's id: it never changes while the thread grows
   const c = controls('f' + oldest.id, turns, 'follow-up thread, ' + when(newest.at), MARKED, [newest.key]);
-  let root = oldest;
-  for (let p, i = 0; i < 50 && (p = parentOf(root, byId)); i++) root = p;
+  const root = rootOf(oldest, byId);
   const ask = turns.some(f => f.mode === 'ask'), agentTurn = turns.some(f => f.mode !== 'ask');
   const session = (turns.find(f => f.session) || {}).session, resume = (turns.find(f => f.resume) || {}).resume;
   const label = root.source_label || 'its source';
@@ -2005,11 +2067,11 @@ function fuThread(turns, byId) {
 function paintFollowups() {
   if (!followData) return;
   const all = followData.items, hide = $('hidedone-f').checked, {byId, threads} = fuThreads(all);
-  const shown = threads.filter(t => !(hide && isDone(t)));
+  const shown = threads.filter(t => !(hide && isDone(t)) && (!todayOnly || t.some(f => isToday(f.at))));
   count('followups', threads.filter(t => !isDone(t)).length);
-  keepFocus('followups', () => paint('followups', JSON.stringify([all, hide, agent, asker, [...openPanels], [...busy]]),
+  keepFocus('followups', () => paint('followups', JSON.stringify([all, hide, todayOnly && midnight(), agent, asker, [...openPanels], [...busy]]),
     () => !all.length ? empty('No follow-ups yet. "Follow up" on a notification or a bot reply starts one.')
-      : shown.length ? shown.map(t => fuThread(t, byId)) : empty('Every follow-up is done.')));
+      : shown.length ? shown.map(t => fuThread(t, byId)) : empty(todayOnly ? 'Nothing today yet.' : 'Every follow-up is done.')));
 }
 async function loadFollowups(force) {
   // the timed refresh never rebuilds a list under a follow-up being typed
@@ -2095,6 +2157,16 @@ $('live').addEventListener('click', fetchLive);
 $('silent').addEventListener('change', loadReplies);
 $('hidedone').addEventListener('change', paintReplies);
 $('hidedone-f').addEventListener('change', paintFollowups);
+function setToday(on) {
+  todayOnly = on;
+  try { localStorage.setItem('smw-today', on ? '1' : '0'); } catch (e) { /* this page only */ }
+  for (const c of document.querySelectorAll('.today')) c.checked = on;
+  loadMentions(true); loadReplies(true); paintFollowups();
+}
+for (const c of document.querySelectorAll('.today')) {
+  c.checked = todayOnly;
+  c.addEventListener('change', () => setToday(c.checked));
+}
 $('erronly').addEventListener('change', loadActivity);
 let typing;
 $('q').addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(loadReplies, 250); });

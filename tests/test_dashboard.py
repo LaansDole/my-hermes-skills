@@ -1142,6 +1142,52 @@ class ReportTest(TriageBase):
         self.assertNotIn("f:" + a["id"], dash.load_triage())
 
 
+class DoneSyncTest(TriageBase):
+    def setUp(self):
+        super().setUp()
+        self.hook("ok")
+        self.ask("ok")
+
+    def done(self):
+        return {"f:" + f["id"] for f in dash.load_store()[1].values() if f.get("done")} | {
+            k for k, e in dash.load_triage().items() if e.get("done")}
+
+    def test_followup_tick_marks_the_source_once_all_are_done(self):
+        a, b = self.go("run:s1", thread=False), self.go("run:s1", "second", thread=False)
+        chained = self.go("f:" + a["id"], "and then?", "ask", False)  # root is still run:s1
+        other = self.go(P1, thread=False)
+        ka, kb, kc = ("f:" + f["id"] for f in (a, b, chained))
+        self.assertEqual(dash.set_triage(ka, done=True)["changed"], [ka])
+        self.assertEqual(dash.set_triage(kb, done=True)["changed"], [kb])
+        self.assertEqual(self.done(), {ka, kb})  # the chained one is still open
+        r = dash.set_triage(kc, done=True)
+        self.assertEqual((r["key"], r["triage"]["done"], r["changed"]), (kc, True, [kc, "run:s1"]))
+        self.assertEqual(self.done(), {ka, kb, kc, "run:s1"})
+        self.assertEqual(dash.set_triage(kb, done=False)["changed"], [kb])  # the source stays done
+        self.assertEqual(self.done(), {ka, kc, "run:s1"})
+        self.assertFalse(dash.load_store()[1][other["id"]]["done"])
+
+    def test_source_tick_marks_its_followups(self):
+        a = self.go(P1, thread=False)
+        chained = self.go("f:" + a["id"], "and then?", "ask", False)
+        other = self.go("run:s1", thread=False)
+        ka, kc = "f:" + a["id"], "f:" + chained["id"]
+        r = dash.set_triage(P1, done=True)
+        self.assertEqual((r["changed"][0], sorted(r["changed"][1:])), (P1, sorted([ka, kc])))
+        self.assertEqual(self.done(), {P1, ka, kc})
+        self.assertEqual(dash.set_triage(P1, done=True)["changed"], [])  # nothing left to change
+        self.assertEqual(dash.set_triage(P1, done=False)["changed"], [P1])  # follow-ups stay done
+        self.assertEqual(self.done(), {ka, kc})
+        self.assertEqual(dash.set_triage(P1, note="n")["changed"], [])
+        self.assertFalse(dash.load_store()[1][other["id"]]["done"])
+
+    def test_root_survives_a_cycle(self):
+        fus = {"a": {"source_key": "f:b"}, "b": {"source_key": "f:a"}, "c": {"source_key": P1}}
+        self.assertTrue(dash.root_key("f:a", fus).startswith("f:"))
+        self.assertEqual(dash.root_key("f:c", fus), P1)
+        self.assertEqual(dash.root_key("f:gone", fus), "f:gone")
+
+
 class RunTriageTest(TriageBase):
     """Bot replies tab: mentions inside a run share the mention keys; a run is keyed run:<id>."""
 

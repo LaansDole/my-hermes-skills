@@ -1,7 +1,7 @@
 ---
 name: slack-mention-watch
 description: Use when the user asks about Slack pings, mentions or what they missed, wants @mention alerts or a triaged digest while away, or asks to start/stop/open the mention dashboard (local UI server); can opt-in auto-react (:eyes: to questions, :raised_hands: to thanks) and opt-in start a background read-only review agent for PRs it is asked to review.
-version: 2.12.1
+version: 2.13.0
 author: LaansDole
 license: MIT
 metadata:
@@ -575,6 +575,11 @@ The status bar and the open tab refresh every 30 s. A mention only appears under
 once a digest run carried it; in alert mode (`--no-agent`) there are no cron sessions, so use the
 live fetch there.
 
+**Today only** (a checkbox on Notifications, Bot replies and Follow-ups; one switch for the three,
+remembered by the browser) shows what is from the browser's local day: mentions and runs dated
+today, follow-up threads with a turn today. On Notifications a window shorter than a day still
+applies. The tab counts do not change.
+
 Controls, per watched job:
 
 - **Pause** -> `hermes cron pause <id>`.
@@ -600,6 +605,9 @@ per bot reply:
 - **Bot reply checkbox** ("Dealt with: bot reply, <time>", in the run's head line) -> marks that
   run done; silent runs can be marked too. Done runs stay in place in dimmer text; **Hide done**
   (next to "Show silent runs") leaves them out.
+- **Done sync**: ticking a notification or a bot reply also ticks every follow-up under it
+  (chained ones too); ticking the last open follow-up of a source ticks the source. Unticking
+  never spreads: it changes only the row you untick.
 - **Follow up** opens a panel under the row: a text field ("Your follow-up"), the checkbox
   **Include Slack thread and images** (on by default) and two buttons. **Ask** (needs text) gets
   an answer from a small model in about a minute, shown on the Follow-ups tab. **Send to agent**

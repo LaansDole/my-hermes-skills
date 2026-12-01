@@ -183,7 +183,7 @@
   <div class="page-head">
     <h1>Changelog</h1>
     <p class="lede">
-      32 entries across 18 skills, newest first, from each skill's <code>CHANGELOG.md</code>.
+      33 entries across 18 skills, newest first, from each skill's <code>CHANGELOG.md</code>.
       Every push that bumps a version is also published as a
       <a href="https://github.com/LaansDole/my-hermes-skills/releases" target="_blank" rel="noopener">GitHub release</a>.
     </p>
@@ -193,6 +193,11 @@
     <section class="month" aria-labelledby="m-december-2026">
       <h2 id="m-december-2026">December 2026</h2>
       <ol class="rows">
+        <li class="cl-row" id="slack-mention-watch-2.13.0">
+          <time class="r-date sc" datetime="2026-12-01">1 Dec</time>
+          <p class="cl-skill"><a href="index.html#entry-slack-mention-watch">slack-mention-watch</a><span class="sc">v2.13.0</span></p>
+          <div class="cl-changes"><p class="cl-kind">Added</p><ul><li>Dashboard: a "Today only" checkbox on Notifications, Bot replies and Follow-ups (one switch for the three, remembered by the browser) shows what is from the local day.</li></ul><p class="cl-kind">Changed</p><ul><li>Dashboard: "dealt with" is kept in step between follow-ups and their source. Ticking a notification or bot reply ticks every follow-up under it; ticking the last open follow-up of a source ticks the source. Unticking changes only that row. <code>POST /api/triage</code> answers with <code>changed</code>, the keys it flipped.</li></ul></div>
+        </li>
         <li class="cl-row" id="slack-mention-watch-2.12.1">
           <time class="r-date sc" datetime="2026-12-01">1 Dec</time>
           <p class="cl-skill"><a href="index.html#entry-slack-mention-watch">slack-mention-watch</a><span class="sc">v2.12.1</span></p>

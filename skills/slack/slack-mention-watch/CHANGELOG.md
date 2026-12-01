@@ -2,6 +2,18 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:` in SKILL.md and add a matching section; the release workflow publishes it.
 
+## [2.13.0] - 2026-12-01
+
+### Added
+- Dashboard: a "Today only" checkbox on Notifications, Bot replies and Follow-ups (one switch for
+  the three, remembered by the browser) shows what is from the local day.
+
+### Changed
+- Dashboard: "dealt with" is kept in step between follow-ups and their source. Ticking a
+  notification or bot reply ticks every follow-up under it; ticking the last open follow-up of a
+  source ticks the source. Unticking changes only that row. `POST /api/triage` answers with
+  `changed`, the keys it flipped.
+
 ## [2.12.1] - 2026-12-01
 
 ### Changed
