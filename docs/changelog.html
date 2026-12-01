@@ -183,7 +183,7 @@
   <div class="page-head">
     <h1>Changelog</h1>
     <p class="lede">
-      30 entries across 18 skills, newest first, from each skill's <code>CHANGELOG.md</code>.
+      31 entries across 18 skills, newest first, from each skill's <code>CHANGELOG.md</code>.
       Every push that bumps a version is also published as a
       <a href="https://github.com/LaansDole/my-hermes-skills/releases" target="_blank" rel="noopener">GitHub release</a>.
     </p>
@@ -193,6 +193,11 @@
     <section class="month" aria-labelledby="m-december-2026">
       <h2 id="m-december-2026">December 2026</h2>
       <ol class="rows">
+        <li class="cl-row" id="slack-mention-watch-2.12.0">
+          <time class="r-date sc" datetime="2026-12-01">1 Dec</time>
+          <p class="cl-skill"><a href="index.html#entry-slack-mention-watch">slack-mention-watch</a><span class="sc">v2.12.0</span></p>
+          <div class="cl-changes"><p class="cl-kind">Added</p><ul><li>Dashboard: the follow-up panel has two actions. "Ask" gets an answer from a small model in about a minute (<code>SLACK_DASHBOARD_ASK_CMD</code>, default <code>claude -p --model haiku</code>); "Send to agent" starts or resumes a background read-only agent session.</li><li>Dashboard: "Include Slack thread and images" (on by default) adds the source's Slack thread and its images to a follow-up. Images need the <code>files:read</code> user scope; without it they are listed by name and link.</li><li>Dashboard: a "Follow-ups" tab with every Ask and agent session: status, answer or session id, resume command and final report, a link back to the source, a "dealt with" checkbox and a "Follow up" button to continue from a follow-up.</li><li><code>GET /api/followups</code>. Hook contract: stdin gains <code>context</code> and <code>mode</code>, the result may carry <code>pid</code>; <code>review_spawn.py --followup</code> puts the context into the brief and returns <code>pid</code> and <code>log</code>.</li></ul><p class="cl-kind">Changed</p><ul><li><code>POST /api/followup</code> takes <code>{key, question, mode, thread}</code> and answers at once; the result arrives through <code>GET /api/followups</code>.</li><li>The follow-up note with Save / Clear and the "Start agent" / "Resume agent" buttons are gone. Agent runs stored by 2.10 / 2.11 show up on the Follow-ups tab.</li><li>The dashboard now makes read-only Slack calls of its own (<code>conversations.replies</code>, image downloads), only for a follow-up with the thread checkbox ticked.</li></ul></div>
+        </li>
         <li class="cl-row" id="slack-mention-watch-2.11.0">
           <time class="r-date sc" datetime="2026-12-01">1 Dec</time>
           <p class="cl-skill"><a href="index.html#entry-slack-mention-watch">slack-mention-watch</a><span class="sc">v2.11.0</span></p>
