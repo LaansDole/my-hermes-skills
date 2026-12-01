@@ -1334,27 +1334,40 @@ h2 span { font-weight: 400; color: var(--ink-2); }
                                  box-shadow: inset 0 -2px 0 var(--ink); }
 .count { font-weight: 400; color: var(--ink-2); }
 
-/* filter row: filters on the left, the tab's action on the right, one quiet line under it */
-.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 14px var(--pad) 10px; }
-.filters { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 8px 20px; }
-.filters label { min-height: 36px; }
-.filters input[type=search] { flex: 1 1 320px; }
-.hint { padding: 0 var(--pad) 12px; color: var(--ink-2); font-size: 0.8125rem; }
+/* filter bar: one flat band under the tabs, the same on every tab. Groups in a fixed order
+   (search, scope, state toggles) with a rule between them, the tab's action flush right; the
+   result line under it says what is shown and what is applied. */
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 0; padding: 8px var(--pad);
+       background: var(--band); border-bottom: 1px solid var(--rule); }
+.fg { display: flex; flex-wrap: wrap; align-items: center; gap: 0 20px; }
+.fg + .fg { margin-left: 20px; padding-left: 20px; border-left: 1px solid var(--rule); }
+.fg.grow, .fg.grow input { flex: 1 1 280px; }
+.bar label, .bar select, .bar input[type=search], .bar > button { min-height: 36px; }
+.bar > button { margin-left: auto; }
+.result { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 16px; margin: 0;
+          padding: 8px var(--pad); color: var(--ink-2); font-size: 0.8125rem; }
 .note { padding: 20px var(--pad); color: var(--ink-2); }
 .note.err { color: var(--err); font-weight: 600; }
-@media (width <= 640px) { .filters label { min-height: 44px; } }
+@media (width <= 640px) {  /* one row per group */
+  .fg { flex: 1 1 100%; }
+  .fg + .fg { margin-left: 0; padding: 6px 0 0; border-left: 0; border-top: 1px solid var(--rule); }
+  .bar label { min-height: 44px; }
+  .bar > button { margin-left: 0; }
+}
 
-/* notifications: fixed columns, one size, hairline between rows. --fg is the text colour of a row
-   or run: a done one recedes to ink-2 as a whole (never struck through), a row inside a run sets
-   its own. */
+/* Divider hierarchy, strongest first: a group heading (edge rule, more space above than below),
+   an item (rule plus 20px of air on both sides; runs and threads also start on a band), then the
+   hairlines inside an item, which sit in tight spacing so the item reads as one unit.
+   notifications: fixed columns, one size. --fg is the text colour of a row or run: a done one
+   recedes to ink-2 as a whole (never struck through), a row inside a run sets its own. */
 .row, .run { --fg: var(--ink); --dim: initial; }
 .row.done, .run.done { --fg: var(--ink-2); --dim: var(--ink-2); }
 .row { display: grid; grid-template-columns: 24px 160px 240px minmax(0, 1fr) 264px; gap: 4px 24px;
-       padding: 14px var(--pad); border-bottom: 1px solid var(--rule);
+       padding: 20px var(--pad); border-bottom: 1px solid var(--rule);
        transition: background-color 150ms ease-out; }
 .row:hover, .row:focus-within { background: var(--wash); }
-.group { display: flex; align-items: baseline; gap: 8px; padding: 26px var(--pad) 10px;
-         border-bottom: 1px solid var(--rule); font-size: 0.9375rem; font-weight: 600; }
+.group { display: flex; align-items: baseline; gap: 8px; padding: 36px var(--pad) 8px;
+         border-bottom: 1px solid var(--edge); font-size: 0.9375rem; font-weight: 600; }
 .fold { margin: 0; border-bottom: 1px solid var(--rule); }
 .fold > summary { display: block; padding: 12px var(--pad); }
 .fold[open] > summary { border-bottom: 1px solid var(--rule); }
@@ -1401,9 +1414,12 @@ code.cmd { padding: 1px 4px; border-radius: 3px; background: var(--band); font: 
   .acts a, .at button.link { display: inline-block; padding-block: 8px; }
 }
 
-/* bot replies and follow-up threads: pages, not cards */
-.run { padding: 18px var(--pad); border-bottom: 1px solid var(--rule); }
-.run-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; }
+/* bot replies and follow-up threads: pages, not cards. The head line sits on a full-width band,
+   so the start of each one shows when scrolling. */
+.run { padding: 0 var(--pad) 24px; }
+.run-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px;
+            margin: 0 calc(-1 * var(--pad)) 6px; padding: 9px var(--pad); background: var(--band);
+            border-top: 1px solid var(--rule); }
 .run-head .tick { align-self: center; padding: 0; }
 .run-head button.link { margin-left: auto; }
 .reply { margin-top: 8px; }
@@ -1424,7 +1440,7 @@ summary::before { content: ""; display: inline-block; margin-right: 8px; border-
                   transition: transform 150ms ease-out; }
 details[open] > summary::before { transform: rotate(90deg); }
 summary:hover { text-decoration: underline; text-underline-offset: 3px; }
-.run details .row { padding-inline: 0; border-bottom: 0; border-top: 1px solid var(--rule); }
+.run details .row { padding: 12px 0; border-bottom: 0; border-top: 1px solid var(--rule); }
 .run details .row:hover, .run details .row:focus-within { background: none; }
 pre { margin: 0 var(--pad) 8px; padding: 14px 16px; background: var(--band); border-radius: 6px;
       font: 0.8125rem/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -1477,8 +1493,8 @@ tbody tr:hover { background: var(--wash); }
 </div>
 
 <section role="tabpanel" id="panel-notifications" aria-labelledby="tab-notifications" tabindex="0">
-  <div class="tools">
-    <div class="filters">
+  <div class="bar" role="group" aria-label="Filters">
+    <div class="fg">
       <label>Window
         <select id="win">
           <option value="1">Last hour</option><option value="24">Last 24 hours</option>
@@ -1489,37 +1505,41 @@ tbody tr:hover { background: var(--wash); }
     </div>
     <button type="button" id="live">Fetch live from Slack</button>
   </div>
-  <p class="hint">Mentions the bot was given. A live fetch asks Slack directly.</p>
+  <p class="result num"><span id="res-notifications" aria-live="polite"></span><button type="button" class="link reset" hidden>Reset filters</button></p>
   <pre id="live-out" hidden></pre>
   <div id="mentions"><div class="skel" role="status"><span class="vh">Loading mentions…</span><i></i><i></i><i></i></div></div>
 </section>
 
 <section role="tabpanel" id="panel-replies" aria-labelledby="tab-replies" tabindex="0" hidden>
-  <div class="tools">
-    <div class="filters">
+  <div class="bar" role="group" aria-label="Filters">
+    <div class="fg grow">
       <input type="search" id="q" placeholder="Search replies and mentions" aria-label="Search replies and mentions">
+    </div>
+    <div class="fg"><label><input type="checkbox" class="today"> Today only</label></div>
+    <div class="fg">
       <label><input type="checkbox" id="silent"> Show silent runs</label>
       <label><input type="checkbox" id="hidedone"> Hide done</label>
-      <label><input type="checkbox" class="today"> Today only</label>
     </div>
   </div>
+  <p class="result num"><span id="res-replies" aria-live="polite"></span><button type="button" class="link reset" hidden>Reset filters</button></p>
   <div id="replies"><div class="skel" role="status"><span class="vh">Loading replies…</span><i></i><i></i><i></i></div></div>
 </section>
 
 <section role="tabpanel" id="panel-followups" aria-labelledby="tab-followups" tabindex="0" hidden>
-  <div class="tools">
-    <div class="filters">
-      <label><input type="checkbox" id="hidedone-f"> Hide done</label>
-      <label><input type="checkbox" class="today"> Today only</label>
-    </div>
+  <div class="bar" role="group" aria-label="Filters">
+    <div class="fg"><label><input type="checkbox" class="today"> Today only</label></div>
+    <div class="fg"><label><input type="checkbox" id="hidedone-f"> Hide done</label></div>
   </div>
-  <p class="hint">What you asked and the agent sessions you started, newest first. The count is what is not done.</p>
+  <p class="result num"><span id="res-followups" aria-live="polite"></span><button type="button" class="link reset" hidden>Reset filters</button></p>
   <div id="followups"><div class="skel" role="status"><span class="vh">Loading follow-ups…</span><i></i><i></i><i></i></div></div>
 </section>
 
 <section role="tabpanel" id="panel-activity" aria-labelledby="tab-activity" tabindex="0" hidden>
+  <div class="bar" role="group" aria-label="Filters">
+    <div class="fg"><label><input type="checkbox" id="erronly"> Errors only</label></div>
+  </div>
+  <p class="result num"><span id="res-activity" aria-live="polite"></span><button type="button" class="link reset" hidden>Reset filters</button></p>
   <dl class="counts num" id="counts"></dl>
-  <div class="tools"><div class="filters"><label><input type="checkbox" id="erronly"> Errors only</label></div></div>
   <div id="activity"><div class="skel" role="status"><span class="vh">Loading activity…</span><i></i><i></i><i></i></div></div>
 </section>
 
@@ -1540,9 +1560,9 @@ const HM = new Intl.DateTimeFormat('en-GB', {hour: '2-digit', minute: '2-digit',
 const openRuns = new Set();
 const shown = {};
 let tab = 'notifications', replyLimit = 50;
-// "Today only": one switch for Notifications, Bot replies and Follow-ups, kept across reloads.
+// Every filter is kept across reloads in localStorage "smw-filters" (see the end of the script).
+// "Today only" is one switch for Notifications, Bot replies and Follow-ups.
 let todayOnly = false;
-try { todayOnly = localStorage.getItem('smw-today') === '1'; } catch (e) { /* no storage: off */ }
 const midnight = () => new Date().setHours(0, 0, 0, 0);  // the browser's local day
 const isToday = v => (v instanceof Date ? +v : Date.parse(v)) >= midnight();
 // Triage state that must survive a repaint and the 30 s refresh: open follow-up panels and mention
@@ -1961,6 +1981,8 @@ function paintMentions() {
   if (!mentionItems) return;
   count('notifications', mentionItems.length);
   const items = todayOnly ? mentionItems.filter(m => { const d = atDate(m.at); return d && isToday(d); }) : mentionItems;
+  result('notifications', items.length, mentionItems.length, 'mention',
+    [$('win').selectedOptions[0].textContent.toLowerCase(), todayOnly && 'today only']);
   keepFocus('mentions', () => paint('mentions', JSON.stringify([items, todayOnly, midnight(), agent, asker, followData, [...openPanels], [...busy]]),
     () => items.length ? mentionGroups(items)
       : todayOnly ? empty('Nothing today yet.')
@@ -2062,17 +2084,14 @@ function paintReplies() {
   const d = replyData, silent = $('silent').checked, hide = $('hidedone').checked;
   const base = todayOnly ? d.items.filter(r => isToday(r.started_at)) : d.items;
   const items = base.filter(r => (silent || !r.silent) && !(hide && tri(r).done));
+  const nSilent = silent ? 0 : base.filter(r => r.silent).length, nOlder = d.total - d.items.length;
+  result('replies', items.length, d.total, 'run', [d.q && 'matching "' + d.q + '"', todayOnly && 'today only',
+    nSilent && nSilent + ' silent hidden', hide && 'done hidden', nOlder && nOlder + ' older not loaded']);
   keepFocus('replies', () => paint('replies', JSON.stringify([d, silent, hide, todayOnly, midnight(), agent, asker, followData, [...openPanels], [...busy]]), () => {
     if (!d.total) return empty(d.q ? 'No run matches "' + d.q + '".' : 'The bot has not replied yet: no cron run has woken the model.');
-    const nSilent = silent ? 0 : base.filter(r => r.silent).length, nDone = base.length - items.length - nSilent;
-    const nOlder = d.total - d.items.length;
-    const why = [todayOnly && 'today only', nSilent && nSilent + ' silent hidden', nDone && nDone + ' done hidden',
-      nOlder && nOlder + ' older not loaded'].filter(Boolean).join(', ');
-    const note = el('p', {class: 'hint num'}, items.length === d.total ? plural(d.total, 'run') + '.'
-      : items.length + ' of ' + plural(d.total, 'run') + (why ? ': ' + why : '') + '.');
     const more = el('button', {type: 'button'}, 'Show older runs');
     more.addEventListener('click', () => { replyLimit += 50; loadReplies(true); });
-    return [note, ...(items.length || !todayOnly ? items.map(runCard) : [empty('Nothing today yet.')]),
+    return [...(items.length || !todayOnly ? items.map(runCard) : [empty('Nothing today yet.')]),
       d.total > d.items.length ? el('p', {class: 'note'}, more) : null]
       .filter(Boolean);
   }));
@@ -2163,6 +2182,7 @@ function paintFollowups() {
   const all = followData.items, hide = $('hidedone-f').checked, {byId, threads} = fuThreads(all);
   const shown = threads.filter(t => !(hide && isDone(t)) && (!todayOnly || t.some(f => isToday(f.at))));
   count('followups', threads.filter(t => !isDone(t)).length);
+  result('followups', shown.length, threads.length, 'thread', [hide && 'done hidden', todayOnly && 'today only']);
   keepFocus('followups', () => paint('followups', JSON.stringify([all, hide, todayOnly, midnight(), agent, asker, [...openPanels], [...busy]]),
     () => !all.length ? empty('No follow-ups yet. "Follow up" on a notification or a bot reply starts one.')
       : shown.length ? shown.map(t => fuThread(t, byId)) : empty(todayOnly ? 'Nothing today yet.' : 'Every follow-up is done.')));
@@ -2190,6 +2210,7 @@ async function loadActivity() {
     paint('counts', JSON.stringify(d.counts), () => Object.keys(OUTCOME).map(k =>
       el('div', null, el('dt', null, OUTCOME[k]), el('dd', null, Number(d.counts[k] || 0).toLocaleString()))));
     const items = errOnly ? d.items.filter(i => i.outcome === 'error') : d.items;
+    result('activity', items.length, d.items.length, 'run', [errOnly && 'errors only']);
     paint('activity', JSON.stringify([items, errOnly]), () => {
       if (!items.length) return empty(errOnly ? 'No errors in the last ' + d.items.length + ' runs.' : 'No runs recorded yet.');
       const row = i => el('tr', null, el('td', {class: 'num'}, when(i.claimed_at)),
@@ -2233,6 +2254,7 @@ function show(name, focus, force) {
   }
   if (focus) $('tab-' + tab).focus();
   if (location.hash !== '#' + tab) history.replaceState(null, '', '#' + tab);
+  saveFilters();
   shown.mentions = shown.replies = shown.followups = null;  // redraw: a draft typed on another tab shows here too
   return LOAD[tab](force);
 }
@@ -2251,23 +2273,61 @@ $('live').addEventListener('click', fetchLive);
 $('silent').addEventListener('change', loadReplies);
 $('hidedone').addEventListener('change', paintReplies);
 $('hidedone-f').addEventListener('change', paintFollowups);
-function setToday(on) {
+
+// --- filters: every option survives a reload. One versioned JSON value; storage may be absent.
+const DEFAULTS = {win: '168', silent: false, hidedone: false, 'hidedone-f': false, erronly: false, q: ''};
+const FILTER_IDS = Object.keys(DEFAULTS);
+const val = c => c.type === 'checkbox' ? c.checked : c.value;
+const put = (c, v) => { if (c.type === 'checkbox') c.checked = v; else c.value = v; };
+function saveFilters() {
+  try {
+    localStorage.setItem('smw-filters', JSON.stringify(
+      {v: 1, tab, today: todayOnly, ...Object.fromEntries(FILTER_IDS.map(id => [id, val($(id))]))}));
+    localStorage.removeItem('smw-today');
+  } catch (e) { /* this page only */ }
+}
+function applyToday(on) {
   todayOnly = on;
-  try { localStorage.setItem('smw-today', on ? '1' : '0'); } catch (e) { /* this page only */ }
   for (const c of document.querySelectorAll('.today')) c.checked = on;
-  loadMentions(true); loadReplies(true); paintFollowups();
 }
+// The line under the filter bar: how much is shown and what is applied, in words.
+function result(name, n, total, noun, applied) {
+  const text = 'Showing ' + n + ' of ' + plural(total, noun) + applied.filter(Boolean).map(a => ' · ' + a).join('');
+  if ($('res-' + name).textContent !== text) $('res-' + name).textContent = text;
+  const changed = todayOnly || FILTER_IDS.some(id => val($(id)) !== DEFAULTS[id]);
+  for (const b of document.querySelectorAll('.reset')) b.hidden = !changed;
+}
+function resetFilters(e) {
+  for (const id of FILTER_IDS) put($(id), DEFAULTS[id]);
+  applyToday(false);
+  try { localStorage.removeItem('smw-filters'); } catch (err) { /* nothing was kept */ }
+  e.target.closest('section').querySelector('.bar input, .bar select').focus();  // the button hides
+  loadMentions(true); loadReplies(true); paintFollowups(); loadActivity();
+}
+let saved = {};
+try {
+  const s = JSON.parse(localStorage.getItem('smw-filters'));
+  if (s && s.v === 1) saved = s;
+  else if (localStorage.getItem('smw-today') === '1') saved = {today: true};  // the key before 2.13.1
+} catch (e) { /* no storage or not JSON: defaults */ }
+for (const id of FILTER_IDS) put($(id), typeof saved[id] === typeof DEFAULTS[id] ? saved[id] : DEFAULTS[id]);
+if ($('win').selectedIndex < 0) $('win').value = DEFAULTS.win;
+applyToday(saved.today === true);
 for (const c of document.querySelectorAll('.today')) {
-  c.checked = todayOnly;
-  c.addEventListener('change', () => setToday(c.checked));
+  c.addEventListener('change', () => {
+    applyToday(c.checked); saveFilters();
+    loadMentions(true); loadReplies(true); paintFollowups();
+  });
 }
+for (const b of document.querySelectorAll('.bar')) b.addEventListener('input', saveFilters);
+for (const b of document.querySelectorAll('.reset')) b.addEventListener('click', resetFilters);
 $('erronly').addEventListener('change', loadActivity);
 addEventListener('resize', fit);
 let typing;
 $('q').addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(loadReplies, 250); });
 
 loadStatus();
-show(location.hash.slice(1));
+show(location.hash.slice(1) || saved.tab);  // the hash wins; filters are already applied
 for (const t of TABS) if (t !== tab) LOAD[t]();  // once, for the tab counts
 setInterval(() => { loadStatus(); LOAD[tab](); if (tab !== 'followups') loadFollowups(); }, 30000);  // never the live fetch
 setInterval(() => { if (followData && followData.items.some(f => f.running)) loadFollowups(); }, 3000);

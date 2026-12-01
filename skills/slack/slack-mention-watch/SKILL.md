@@ -575,10 +575,16 @@ The status bar and the open tab refresh every 30 s. A mention only appears under
 once a digest run carried it; in alert mode (`--no-agent`) there are no cron sessions, so use the
 live fetch there.
 
-**Today only** (a checkbox on Notifications, Bot replies and Follow-ups; one switch for the three,
-remembered by the browser) shows what is from the browser's local day: mentions and runs dated
+**Today only** (a checkbox on Notifications, Bot replies and Follow-ups; one switch for the three)
+shows what is from the browser's local day: mentions and runs dated
 today, follow-up threads with a turn today. On Notifications a window shorter than a day still
 applies. The tab counts do not change.
+
+Every tab has the same filter bar under the tabs: search, scope (Window, Today only), state
+toggles (Show silent runs, Hide done, Errors only), and the tab's action on the right. The line
+under it says what is shown ("Showing 7 of 365 runs · today only · done hidden"). All filters
+and the active tab are remembered by the browser (localStorage key `smw-filters`); "Reset
+filters" puts them back to the defaults and clears the key.
 
 Controls, per watched job:
 

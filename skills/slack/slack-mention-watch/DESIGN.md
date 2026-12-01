@@ -184,10 +184,25 @@ goes one small step lighter, because a bigger step falls below 4.5:1.
   state in the URL hash. The active tab is ink at weight 600 with a 2px ink underline. On mobile,
   tabs have 10px horizontal padding so the focus ring clears the label. "Page refreshed HH:MM"
   sits at the right of the strip (the header's "Last check" is the bot's, not the page's).
-- **Filter row** (one per tab): filters on the left, the tab's action ("Fetch live from Slack")
-  on the right, all 36px high (44px on mobile). One small ink-2 line under the row carries the
-  helper sentence or, on Bot replies, the count note ("4 of 6 runs: 1 silent hidden, 1 done
-  hidden.").
+- **Filter bar** (the same on Notifications, Bot replies, Follow-ups and Activity): one flat field
+  on the band tint directly under the tabs, full width, no box. Groups in a fixed order: search
+  (it takes the free width), scope (Window, Today only), state toggles (Show silent runs, Hide
+  done, Errors only), then the tab's action ("Fetch live from Slack") flush right. A 1px rule
+  separates the groups. Controls are 36px high (labels 44px on mobile) and labels sit right of
+  their checkboxes with an 8px gap. At 640px or narrower each group takes its own row with a
+  rule between rows.
+- **Result line:** one small ink-2 line under the bar says what is shown and what is applied, in
+  words: "Showing 7 of 365 runs · today only · done hidden". A "Reset filters" text button
+  follows it when any filter on any tab differs from its default. Every filter and the active tab are
+  kept in localStorage (`smw-filters`, one versioned JSON value) and applied before the first
+  fetch; the URL hash wins for the tab.
+- **Dividers**, strongest first. A group heading: 36px above, 8px below, a 1px rule in the edge
+  colour. An item (notification row, bot-reply run, follow-up thread): a 1px rule with 20 to
+  24px of space on both sides. Inside an item: hairlines in tight spacing (8 to 12px), so the
+  item reads as one unit.
+- **Head band:** the head line of a run or a follow-up thread sits on the band tint, full width,
+  with the item rule on its top edge, so the start of each one shows when scrolling. It is a
+  flat field: no border box, no radius, no shadow. Notification rows are short and have no band.
 - **Notifications:** groups in this order, each newest first under a plain h3 heading with a
   count: "Follow up" (only when something has an open follow-up), "Asks you", "Everything else". There are
   no eyebrow labels. Rows use fixed columns: a native checkbox ("Dealt with", accent colour),

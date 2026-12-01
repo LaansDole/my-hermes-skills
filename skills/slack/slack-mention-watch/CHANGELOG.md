@@ -16,9 +16,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:
   `<url|label>` links too.
 - Dashboard: the "Asks you" marker sits on its own line above the text and is left out under the
   "Asks you" heading.
-- Dashboard: filters sit left and the tab's action right; the helper sentence is a small line
-  under the row. The Bot replies note reads "4 of 6 runs: 1 silent hidden, 1 done hidden." and
-  counts runs that are not loaded yet.
+- Dashboard: every tab has the same filter bar on the band tint under the tabs: search, scope
+  (Window, Today only), state toggles, then the tab's action on the right. The line under it says
+  what is shown and what is applied: "Showing 7 of 365 runs · today only · done hidden".
+- Dashboard: every filter and the active tab are remembered across reloads (localStorage
+  `smw-filters`; the old `smw-today` value is carried over) and applied before the first fetch.
+  "Reset filters" puts the defaults back.
+- Dashboard: items are separated more clearly. Rows have more space around their rule, the head
+  line of a bot-reply run or follow-up thread sits on a full-width band, and group headings have
+  more space above and a stronger rule.
 - Dashboard: a run's mentions line names the senders ("2 mentions: Bob, Eve") and has a
   drawn disclosure marker, like the "Done (n)" fold.
 - Dashboard: follow-up threads read as a conversation: each turn of a longer thread starts with
