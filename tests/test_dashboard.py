@@ -938,6 +938,11 @@ class FollowupTest(TriageBase):
         self.assertEqual(nested["message"], "started S1")
         self.assertIn("Earlier follow-up (ask): what did it find?\nAnswer:\n**Answer**: yes",
                       self.hook_calls()[-1]["block"])
+        # what the page groups threads by: the session, else the source_key chain
+        by_id = {f["id"]: (f["session"], f["source_key"]) for f in dash.followups()["items"]}
+        self.assertEqual(by_id[agent["id"]], ("S1", P1))
+        self.assertEqual(by_id[ask["id"]], (None, "f:" + agent["id"]))
+        self.assertEqual(by_id[again["id"]], ("S1", "f:" + agent["id"]))
 
     def test_hook_failures_are_failed_follow_ups(self):
         self.hook("text")

@@ -1,7 +1,7 @@
 ---
 name: slack-mention-watch
 description: Use when the user asks about Slack pings, mentions or what they missed, wants @mention alerts or a triaged digest while away, or asks to start/stop/open the mention dashboard (local UI server); can opt-in auto-react (:eyes: to questions, :raised_hands: to thanks) and opt-in start a background read-only review agent for PRs it is asked to review.
-version: 2.12.0
+version: 2.12.1
 author: LaansDole
 license: MIT
 metadata:
@@ -567,7 +567,7 @@ or `slack_mention_watch_cron.py`, or a name starting with `slack-mention`. `--jo
 | --- | --- | --- |
 | Notifications | cron sessions in `~/.hermes/state.db` | Mentions the bot received in the last 1 h / 24 h / 7 d / 30 d, deduped by permalink, with their `Reacted:` and `review:` lines, a "dealt with" checkbox and a "Follow up" panel per row. "Fetch live from Slack" runs `watch_mentions.py --recent <hours>` on click only (never on load or refresh) and shows its output. |
 | Bot replies | same sessions | Each run that woke the model: date, model, the reply sent to Slack (or a SILENT badge) and the mentions that run was given. Each run has its own "dealt with" checkbox and "Follow up" panel, and so has every mention inside it. Searchable; "Show silent runs" and "Hide done" filters. |
-| Follow-ups | the triage file | Every Ask and every agent session, newest first; the count is what is not done. Each row: "dealt with" checkbox, ASK / AGENT, your text, a link back to its source, what Slack context went along, status, and the answer or the session id, resume command and final report. "Hide done" filter. |
+| Follow-ups | the triage file | Every Ask and every agent session, grouped into threads (one per session; a follow-up of a follow-up joins its thread), newest activity first; the count is the threads that are not done. Each thread: one "dealt with" checkbox for all its turns, ASK / AGENT / MIXED, status, a link back to the root source, the session id and resume command once, then the turns oldest first: your text, what Slack context went along, status, and the answer or final report. "Hide done" filter. |
 | Activity | `~/.hermes/cron/executions.db` | Counts and a table: nothing new (gate suppressed the run), sent, error, missed. |
 | Reviews | `review_spawn.py --sessions` | The review session table. |
 
@@ -610,11 +610,11 @@ per bot reply:
 - Order of groups: Follow up, Asks you, Everything else, the "(no comment)" fold, Done (n).
 - A bot reply has the same **Follow up** button and panel. There the reply text followed by the
   Slack blocks of the mentions that run was given is sent.
-- **Follow-ups tab:** a row's source link switches to the source's tab, scrolls to it and
-  outlines it for 2 s. An agent row shows the session id, the resume command (with a Copy button)
-  and, once the process has ended, its final report. **Follow up** on a row starts a follow-up
-  of that follow-up (key `f:<id>`): it gets the earlier question and answer, and "Send to agent"
-  resumes that row's session.
+- **Follow-ups tab:** a thread's source link switches to the source's tab, scrolls to it and
+  outlines it for 2 s. An agent thread shows the session id, the resume command (with a Copy
+  button) and, once the process has ended, each turn's final report. **Follow up** on a thread
+  starts a follow-up of its newest turn (key `f:<id>`): it gets the earlier question and answer,
+  and "Send to agent" resumes that thread's session.
 - **Slack context** (checkbox on): for up to 5 threads of the source, the dashboard calls
   `conversations.replies` with `SLACK_USER_READ_TOKEN` (last 30 messages each, 12000 characters
   in total) and downloads up to 6 images (10 MB each, `files.slack.com` only, no redirects) into

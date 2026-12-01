@@ -1330,7 +1330,7 @@ h2 span { font-weight: 400; color: var(--ink-2); }
 .row.done .who, .row.done .txt { color: var(--ink-2); }
 .extra.one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .at button { display: block; margin-left: auto; }
-.panel { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule); }
+.panel, .turn { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule); }
 .panel .lab { display: block; margin-bottom: 6px; font-family: var(--ui); font-weight: 600; }
 .panel .opt { margin-top: 10px; }
 .btns { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
@@ -1769,8 +1769,9 @@ function panel(id, keys) {
 const MARKED = ['No longer marked as dealt with.', 'Marked as dealt with.'];
 const MOVED = ['Moved back out of Done.', 'Marked as dealt with: moved to Done.'];
 // The triage controls of one row. items: what the row stands for (a collapsed mention group, one
-// bot reply or one follow-up); id: unique per place on the page; okMsg: [unticked, ticked].
-function controls(id, items, label, okMsg) {
+// bot reply or a thread of follow-ups); id: unique per place on the page; okMsg: [unticked, ticked];
+// target: the keys the follow-up panel is about (default: the row's own).
+function controls(id, items, label, okMsg, target) {
   const keys = items.map(x => x.key), open = openPanels.has(id);
   const cb = el('input', {type: 'checkbox', id: 'cb-' + id, 'aria-label': 'Dealt with: ' + label});
   cb.checked = isDone(items);  // a collapsed group ("sent twice") toggles every key in it
@@ -1781,7 +1782,7 @@ function controls(id, items, label, okMsg) {
     repaint();
     $(open ? 'fu-' + id : 'ta-' + id).focus();
   });
-  return {tick: el('label', {class: 'tick'}, cb), more, panel: open ? panel(id, keys) : null};
+  return {tick: el('label', {class: 'tick'}, cb), more, panel: open ? panel(id, target || keys) : null};
 }
 // scope: 'n' on Notifications, the run's id prefix inside a bot reply (same keys, distinct DOM ids).
 function mentionRow(g, scope) {
@@ -1949,32 +1950,66 @@ async function loadReplies(force) {
   } catch (e) { fail('replies', 'bot replies', e); }
 }
 
-// --- follow-ups: every Ask and every agent session, each linked back to what it is about
-function fuRow(f) {
-  const c = controls('f' + f.id, [f], 'follow-up, ' + when(f.at), MARKED), x = f.context;
-  const n = (k, word) => k + ' ' + word + (k === 1 ? '' : 's');
+// --- follow-ups: every Ask and every agent session, grouped into threads, each linked back to
+// what it is about
+const parentOf = (f, byId) => String(f.source_key || '').startsWith('f:') ? byId.get(f.source_key.slice(2)) : null;
+// Threads newest activity first, each a list of turns newest first. A thread is one session; a
+// follow-up without a session joins its parent follow-up's thread (so Ask chains group too).
+function fuThreads(items) {
+  const byId = new Map(items.map(f => [f.id, f])), threads = new Map();
+  const tid = (f, depth) => {
+    if (f.session) return 's:' + f.session;
+    const p = depth < 50 && parentOf(f, byId);  // the server only links to older ones; 50 guards a bad store
+    return p ? tid(p, depth + 1) : 'r:' + f.id;
+  };
+  for (const f of items) {
+    const t = tid(f, 0);
+    if (!threads.has(t)) threads.set(t, []);
+    threads.get(t).push(f);
+  }
+  return {byId, threads: [...threads.values()]};
+}
+function fuTurn(f, mixed) {
+  const x = f.context, n = (k, word) => k + ' ' + word + (k === 1 ? '' : 's');
   const ctx = !x ? '' : x.thread === null ? x.note
     : 'thread: ' + n(x.thread, 'message') + ', ' + n(x.images, 'image') + (x.note ? ' \u00b7 ' + x.note : '');
-  return el('article', {class: 'run' + (tri(f).done ? ' done' : ''), id: 'fup-' + f.id},
-    el('div', {class: 'run-head'}, c.tick,
-      el('span', {class: 'caps ' + (f.mode === 'ask' ? 'ask' : 'quiet')}, f.mode === 'ask' ? 'Ask' : 'Agent'),
-      el('span', {class: 'who num'}, when(f.at)), statusWord(f), c.more),
+  return el('div', {class: 'turn', id: 'fup-' + f.id},
+    el('p', {class: 'extra'}, el('span', {class: 'num'}, when(f.at)), ' \u00b7 ', statusWord(f),
+      mixed ? ' \u00b7 ' + (f.mode === 'ask' ? 'Ask' : 'Agent') : null),
     el('p', {class: 'txt'}, f.question || '(default instruction)'),
-    el('p', {class: 'extra'}, 'From ', linkTo(f.source_key, f.source_label || 'its source',
-      'Go to the source: ' + (f.source_label || 'its source')), ctx ? ' \u00b7 ' + ctx : null),
+    ctx ? el('p', {class: 'extra'}, ctx) : null,
     f.status === 'failed' && f.message ? el('p', {class: 'extra err'}, f.message) : null,
-    f.session ? el('p', {class: 'extra'}, 'Session ', el('span', {class: 'mono'}, f.session)) : null,
-    f.resume ? resumeLine(f.resume) : null,
-    f.answer ? el('div', {class: 'reply'}, ...markdown(f.answer)) : null,
+    f.answer ? el('div', {class: 'reply'}, ...markdown(f.answer)) : null);
+}
+function fuThread(turns, byId) {
+  const newest = turns[0], oldest = turns[turns.length - 1];
+  // panel state hangs on the oldest turn's id: it never changes while the thread grows
+  const c = controls('f' + oldest.id, turns, 'follow-up thread, ' + when(newest.at), MARKED, [newest.key]);
+  let root = oldest;
+  for (let p, i = 0; i < 50 && (p = parentOf(root, byId)); i++) root = p;
+  const ask = turns.some(f => f.mode === 'ask'), agentTurn = turns.some(f => f.mode !== 'ask');
+  const session = (turns.find(f => f.session) || {}).session, resume = (turns.find(f => f.resume) || {}).resume;
+  const label = root.source_label || 'its source';
+  return el('article', {class: 'run' + (isDone(turns) ? ' done' : ''), id: 'fth-' + oldest.id},
+    el('div', {class: 'run-head'}, c.tick,
+      el('span', {class: 'caps ' + (ask && !agentTurn ? 'ask' : 'quiet')}, ask && agentTurn ? 'Mixed' : ask ? 'Ask' : 'Agent'),
+      el('span', {class: 'who num'}, when(newest.at)),
+      statusWord({running: turns.some(f => f.running), status: newest.status}),
+      turns.length > 1 ? el('span', {class: 'quiet num'}, turns.length + ' turns') : null, c.more),
+    el('p', {class: 'extra'}, 'From ', linkTo(root.source_key, label, 'Go to the source: ' + label)),
+    session ? el('p', {class: 'extra'}, 'Session ', el('span', {class: 'mono'}, session)) : null,
+    resume ? resumeLine(resume) : null,
+    ...[...turns].reverse().map(f => fuTurn(f, ask && agentTurn)),
     c.panel);
 }
 function paintFollowups() {
   if (!followData) return;
-  const all = followData.items, hide = $('hidedone-f').checked, items = all.filter(f => !(hide && tri(f).done));
-  count('followups', all.filter(f => !tri(f).done).length);
+  const all = followData.items, hide = $('hidedone-f').checked, {byId, threads} = fuThreads(all);
+  const shown = threads.filter(t => !(hide && isDone(t)));
+  count('followups', threads.filter(t => !isDone(t)).length);
   keepFocus('followups', () => paint('followups', JSON.stringify([all, hide, agent, asker, [...openPanels], [...busy]]),
     () => !all.length ? empty('No follow-ups yet. "Follow up" on a notification or a bot reply starts one.')
-      : items.length ? items.map(fuRow) : empty('Every follow-up is done.')));
+      : shown.length ? shown.map(t => fuThread(t, byId)) : empty('Every follow-up is done.')));
 }
 async function loadFollowups(force) {
   // the timed refresh never rebuilds a list under a follow-up being typed

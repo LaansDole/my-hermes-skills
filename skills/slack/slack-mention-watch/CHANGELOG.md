@@ -2,6 +2,13 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:` in SKILL.md and add a matching section; the release workflow publishes it.
 
+## [2.12.1] - 2026-12-01
+
+### Changed
+- Dashboard: the Follow-ups tab groups follow-ups into threads, one card per session (a follow-up
+  of a follow-up joins its thread; Ask chains group too): one checkbox, session id and resume
+  line per thread, the turns listed oldest first.
+
 ## [2.12.0] - 2026-12-01
 
 ### Added
