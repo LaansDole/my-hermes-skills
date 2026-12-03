@@ -139,7 +139,8 @@ colour alone: every chip is a word, every avatar sits beside the name.
 | accent | #3d5a80 | #8fa9c9 | links, focus ring, active tab underline, channel pill, selected scope |
 | fill / on-fill | #3d5a80 / #f3f1ec | #3e5878 / #d9d4c9 | the filled primary button (Pause / Resume now) |
 | ask | #6f510f | #d0a85a | needs you: "Asks you" chip, Paused state, progress fill and tick, Missed |
-| follow | #60437e | #cab0ea | follow-ups and agents: AGENT chip, Follow-ups count, Linear pill |
+| follow | #60437e | #cab0ea | follow-ups and agents: AGENT chip, Follow-ups count, Linear pill, session link chips |
+| auto | = follow on follow-t, plus a 1px ring in the ink | same | AUTO chip (`.t-auto`): a session the watcher started on its own. No new colour, so the contrast is that of AGENT; the ring and the word tell it apart |
 | ok | #3f6247 | #8db592 | Running state, running / answered / started / Sent chips, Jira pill |
 | err | #8c3b2f | #dc9585 | errors: Error and failed chips, error text |
 | info | #1e6066 | #77cfd3 | ASK chip, the Ask button outline, DM pill |
@@ -248,10 +249,15 @@ light and 4.68 in dark (ink-2 on mute-t).
   the right (the centre label moves to its own row on mobile). The rule is hidden while running or
   when no resume is scheduled.
 - **Chips** (state): a caps word on its role tint, 999px radius: "Asks you" (ask), Error / failed
-  (err), running / answered / started / Sent (ok), ASK (info), AGENT (follow), MIXED / Silent /
+  (err), running / answered / started / Sent (ok), ASK (info), AGENT (follow), AUTO (auto:
+  follow with a 1px ink ring), idle / unknown / MIXED / Silent /
   "Nothing new" (mute), Missed (ask). A running chip starts with a 6px dot that pulses; the header
   state sentence starts with a 10px dot in its state colour (ok Running, ask Paused), pulsing
   while running.
+- **Session link chips:** a link in chip shape on the follow tint, mixed case: "omp review
+  01a2374c" (kind + the first 8 characters of the id). It sits on its own line under the row
+  text; the id inside the text is an underlined link to the same place. Its accessible name is
+  "Open in Follow-ups: omp review session 01a2374c".
 - **Pills** (source): rounded (999px), sentence case, weight 600. A channel "#name" is accent, a
   DM is info, "Jira KEY" is ok, "Linear KEY" is follow, "PR repo#N" and "Bot reply" are mute. The
   Jira, Linear and PR pills are read from the mention text (at most three) and sit beside the
@@ -340,6 +346,10 @@ light and 4.68 in dark (ink-2 on mute-t).
   and 10px below; the head-to-first-turn gap is 8px with no hairline. The source link switches
   tab, scrolls to the source (smooth unless reduced motion is asked for) and gives it a static
   2px accent outline for 2 s. A done thread drops to ink-2 as a whole.
+  An auto thread has the AUTO chip, then the kind in ink-2 ("omp review"); its "From" line lists
+  every source that names the session; under it the targets as mute pills and the run count; its
+  first turn reads "Started by the watcher: omp review session" in ink-2, then the final report.
+  A failed sessions hook is one ink-2 line above the list.
 - **Bot replies:** a date and model line, then the reply body rendered from light markdown
   (paragraphs, lists, inline code on the band tint, bold, underlined https and Slack
   `<url|label>` links). It is built from DOM nodes only, never innerHTML. A leading `[TAG]` is

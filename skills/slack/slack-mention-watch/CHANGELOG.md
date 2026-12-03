@@ -2,6 +2,26 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:` in SKILL.md and add a matching section; the release workflow publishes it.
 
+## [2.15.0] - 2026-12-03
+
+### Added
+- Dashboard: session links. A notification or bot reply that names an agent session (a
+  `review:` / `omp <kind>: <id> (...) -> ... --resume <id>` line, or any `--resume <id>`) gets a
+  chip such as `omp review 01a2374c`, and the id in its text becomes a link. Both open that
+  session's thread on Follow-ups; `#followups/s:<id>` works as a bookmark.
+- Dashboard: auto threads. Every session the watcher started on its own is a thread on
+  Follow-ups with an AUTO chip, its kind, all the rows that name it, targets, run count, resume
+  command, a running / idle / unknown status and the final report. Your follow-ups on it join
+  the same thread and resume the session; "dealt with" syncs with its sources.
+- Sessions hook: `SLACK_DASHBOARD_SESSIONS_CMD` (default `review_spawn.py --sessions --json`),
+  read-only, 20 s, one JSON object `{"sessions": [...]}` on stdout. On failure the threads are
+  built from the text alone and the tab says why.
+- `review_spawn.py --sessions --json`: the session table as that JSON object. New state rows
+  record the run log path, and follow-up sessions the kind `followup`.
+- API: `sessions` on `/api/mentions` and `/api/replies` items; `kind` on every `/api/followups`
+  item, and auto items (`mode: "auto"`, `auto_kind`, `targets`, `sources`, `running`);
+  `/api/triage` and `/api/followup` accept `s:<session id>` keys.
+
 ## [2.14.0] - 2026-12-01
 
 ### Added

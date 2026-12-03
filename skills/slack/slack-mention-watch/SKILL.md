@@ -1,7 +1,7 @@
 ---
 name: slack-mention-watch
 description: Use when the user asks about Slack pings, mentions or what they missed, wants @mention alerts or a triaged digest while away, or asks to start/stop/open the mention dashboard (local UI server); can opt-in auto-react (:eyes: to questions, :raised_hands: to thanks) and opt-in start a background read-only review agent for PRs it is asked to review.
-version: 2.14.0
+version: 2.15.0
 author: LaansDole
 license: MIT
 metadata:
@@ -383,7 +383,8 @@ Entries without a run for 30 days are pruned. A pre-2.7 state file (`{target: {s
 is migrated on the next save; those entries dedupe but are never resumed (agent unknown).
 
 `python3 scripts/review_spawn.py --sessions` prints the table, newest run first (read only: no
-watcher run, no Slack call):
+watcher run, no Slack call; add `--json` for the dashboard's sessions hook answer, see
+"Dashboard"):
 
 ```
 TARGET        AGENT  SESSION  RUNS  LAST RUN          REV      STATUS  RESUME
@@ -567,7 +568,7 @@ or `slack_mention_watch_cron.py`, or a name starting with `slack-mention`. `--jo
 | --- | --- | --- |
 | Notifications | cron sessions in `~/.hermes/state.db` | Mentions the bot received today / in the last 24 h / 7 d / 30 d, deduped by permalink, with their `Reacted:` and `review:` lines, a "dealt with" checkbox and a "Follow up" panel per row. Each row has the sender's initials avatar, a coloured source pill (`#channel`, `DM`, and `Jira KEY` / `Linear KEY` / `PR repo#N` when the text names one) and an "Asks you" chip. Slack links, `code` and code fences are rendered; text longer than four lines is cut with a "Show more" button. "Fetch live from Slack" runs `watch_mentions.py --recent <hours>` on click only (never on load or refresh) and shows its output. Filters: search, "Asks you only", "Hide done". |
 | Bot replies | same sessions | Each run that woke the model: date, model, the reply sent to Slack (or a Silent chip) and the mentions that run was given ("2 mentions: Bob, Eve"). Each run has its own "dealt with" checkbox and "Follow up" panel, and so has every mention inside it. Scope today / 24 h / 7 d / 30 d (default 30 d); search; "Show silent", "Hide done", "Has follow-up" filters. |
-| Follow-ups | the triage file | Every Ask and every agent session, grouped into threads (one per session; a follow-up of a follow-up joins its thread), newest activity first; the count is the threads that are not done. Each thread: one "dealt with" checkbox for all its turns, an ASK / AGENT / MIXED chip, a status chip, a link back to the root source, the resume command once, then the turns oldest first: your text, status, and the answer or final report. The Slack context that went along shows once per thread when every turn had the same, else per turn. Scope today / 7 d / all; "Hide done", "Running only", "Agent only" filters. |
+| Follow-ups | the triage file, plus the sessions named in notifications and bot replies | Every Ask and every agent session, grouped into threads (one per session; a follow-up of a follow-up joins its thread), newest activity first; the count is the threads that are not done. Each thread: one "dealt with" checkbox for all its turns, an ASK / AGENT / MIXED / AUTO chip, a status chip, a link back to the root source, the resume command once, then the turns oldest first: your text, status, and the answer or final report. The Slack context that went along shows once per thread when every turn had the same, else per turn. Scope today / 7 d / all; "Hide done", "Running only", "Agent only" filters. |
 | Activity | `~/.hermes/cron/executions.db` | Counts and a table: nothing new (gate suppressed the run), sent, error, missed. |
 | Reviews | `review_spawn.py --sessions` | The review session table. |
 
@@ -633,6 +634,17 @@ per bot reply:
   button) and, once the process has ended, each turn's final report. **Follow up** on a thread
   starts a follow-up of its newest turn (key `f:<id>`): it gets the earlier question and answer,
   and "Send to agent" resumes that thread's session.
+- **Session links and auto threads:** a session the watcher started on its own (a `review:` /
+  `omp <kind>: <id> (...) -> ... --resume <id>` line, or any `--resume <id>` in the text) shows
+  on its notification and bot reply as a chip, e.g. `omp review 01a2374c`, and the id in the
+  text is a link. Both open the session's thread on Follow-ups (`#followups/s:<id>`, a link you
+  can bookmark; filters that would hide the thread are switched off). That thread has an AUTO
+  chip, the kind (`omp review`, `omp fix`, `omp plan`, `omp resume`, `omp followup`, else
+  `agent`), every notification and bot reply that names the session under "From", the targets
+  (e.g. `acme/api#12`), the run count, the resume command and, once the process has ended, the
+  final report. One session is one thread: your own follow-ups on it join it and resume that
+  session. Its "dealt with" checkbox syncs like a follow-up's: ticking a source ticks its auto
+  threads, ticking the last open one ticks the source.
 - **Slack context** (checkbox on): for up to 5 threads of the source, the dashboard calls
   `conversations.replies` with `SLACK_USER_READ_TOKEN` (last 30 messages each, 12000 characters
   in total) and downloads up to 6 images (10 MB each, `files.slack.com` only, no redirects) into
@@ -681,23 +693,48 @@ or a non-zero exit is recorded as a failed follow-up with the end of stderr/stdo
 message. `pid` tells the dashboard when the session has ended; it then reads the final report
 (the last assistant message) from `log` when that is an omp `--mode json` log.
 
+Sessions hook (status of the sessions named in notifications and bot replies), read-only:
+`SLACK_DASHBOARD_SESSIONS_CMD` (process env, then `~/.hermes/.env`; your own command, split like
+a shell command line, run without a shell and without stdin, 20 s), else `review_spawn.py
+--sessions --json`. It runs only when some text names a session, at most once in 25 s. Stdout
+must be one JSON object:
+
+```json
+{"sessions": [{"session": "01a2374c-1111-4222-8333-444455556666", "kind": "review",
+  "targets": ["acme/api#12"], "agent": "omp", "first_run": "2026-12-03T08:01:00+07:00",
+  "last_run": "2026-12-03T08:20:00+07:00", "runs": 2, "running": false, "pid": null,
+  "log": "/abs/path/run.jsonl", "resume": "cd ~/code && omp --resume 01a2374c-..."}]}
+```
+
+Every field but `session` may be missing or null. `running` gives the status chip (`running` /
+`idle`); the final report is read from `log` (absolute path, an omp `--mode json` log) once the
+session is not running. The kind in the Slack text wins; the hook's `kind` is used when the
+text only has a resume command. A session the hook does not list has status `unknown`. When the
+hook fails (non-zero exit, no JSON, no answer in 20 s) the threads are built from the text alone
+and the tab says `sessions hook failed: <reason>`.
+
 API: `POST /api/triage` `{key, done?}` and `POST /api/followup` `{key, question, mode: "ask" |
 "agent", thread: true | false}` (answers at once with the new follow-up, status `running`);
 both accept only keys of notifications the bot was given in the last 90 days, `run:<session
-id>` keys of an existing bot reply and `f:<id>` keys of a follow-up. `GET /api/followups` gives
-`{items, open}`; each item has `id`, `source_key`, `source_label`, `at`, `mode`, `question`,
-`context`, `status` (`running`, `answered`, `started`, `failed`), `answer`, `message`,
-`session`, `resume`, `log`, `pid`, `done`, `running`. `GET /api/mentions` items carry `key`,
-`triage` and `block`; `GET /api/replies` items and their mentions carry `key` and `triage`;
-`GET /api/status` carries `followup_agent` and `ask_agent`.
+id>` keys of an existing bot reply, `f:<id>` keys of a follow-up and `s:<session id>` keys of
+an auto thread (triage: `done` only; followup: resumes that session). `GET /api/followups`
+gives `{items, open}` (and `note` when the sessions hook failed); each item has `id`, `kind`
+(`followup` or `auto`), `source_key`, `source_label`, `at`, `mode`, `question`, `context`,
+`status` (`running`, `answered`, `started`, `failed`), `answer`, `message`, `session`,
+`resume`, `log`, `pid`, `done`, `running`. An auto item has `id` = `s:<session id>`, `mode` =
+`auto`, `auto_kind`, `targets`, `sources` (the keys of every row that names the session) with
+`source_labels`, `agent`, `runs`, `status` (`running`, `idle`, `unknown`), `running`, `resume`
+and `answer` (the final report). `GET /api/mentions` items carry `key`, `triage`, `block` and
+`sessions` (`[{id, kind}]`); `GET /api/replies` items and their mentions carry `key`, `triage`
+and `sessions`; `GET /api/status` carries `followup_agent` and `ask_agent`.
 
 Every request must carry a loopback `Host` header (DNS-rebinding guard); every POST also needs
 the page's per-process CSRF token and a same-origin `Origin`. There is no login: anyone who can
 open a local port on the machine as you can use the page.
 
 Env: `HERMES_HOME` (default `~/.hermes`), `HERMES_BIN` (default `hermes` on PATH, else
-`~/.local/bin/hermes`), `SLACK_DASHBOARD_TRIAGE`, `SLACK_DASHBOARD_FOLLOWUP_CMD` and
-`SLACK_DASHBOARD_ASK_CMD` (above).
+`~/.local/bin/hermes`), `SLACK_DASHBOARD_TRIAGE`, `SLACK_DASHBOARD_FOLLOWUP_CMD`,
+`SLACK_DASHBOARD_ASK_CMD` and `SLACK_DASHBOARD_SESSIONS_CMD` (above).
 
 ## Write guarantee
 
@@ -748,6 +785,9 @@ the same one. Ask sends the Slack block, the thread text and the images to the m
 Ask command. With the bundled hook (`review_spawn.py --followup`) the agent runs under the same
 git/gh guard and read-only rules as a review session; a hook set through
 `SLACK_DASHBOARD_FOLLOWUP_CMD` does whatever that command does.
+The sessions hook (20 s timeout, argv list, no shell, no stdin) runs on a page refresh, only
+when a notification or a bot reply names a session; the bundled one (`review_spawn.py --sessions
+--json`) only reads the review state file, and the dashboard only reads the `log` it names.
 Covered by `tests/test_dashboard.py`.
 
 ## Config
@@ -772,6 +812,7 @@ Settings come from the process env, then `~/.hermes/.env` directly.
 | `SLACK_DASHBOARD_TRIAGE` | `~/.hermes/scripts/.slack-dashboard-triage.json` (chmod 600); dashboard "dealt with" / follow-up state |
 | `SLACK_DASHBOARD_FOLLOWUP_CMD` | unset -> `review_spawn.py --followup` if `SLACK_REVIEW_AGENT` is set, else "Send to agent" is disabled |
 | `SLACK_DASHBOARD_ASK_CMD` | unset -> `claude -p --model haiku --allowedTools Read` if `claude` is on PATH, else "Ask" is disabled |
+| `SLACK_DASHBOARD_SESSIONS_CMD` | unset -> `review_spawn.py --sessions --json`; status of the sessions named in notifications and bot replies |
 
 ## Troubleshooting
 
