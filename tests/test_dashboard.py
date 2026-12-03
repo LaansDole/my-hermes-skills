@@ -1373,5 +1373,210 @@ class TriageHttpTest(TriageBase, HttpBase):
         self.assertEqual(self.req("GET", "/api/replies?hours=0")[0], 400)
 
 
+# --- sessions named in notifications / bot replies: row chips and auto threads -------------------
+
+A1, A2 = "01a2374c-1111-4222-8333-444455556666", "feedbeef-aaaa-4bbb-8ccc-ddddeeeeffff"
+P4 = "https://x.slack.com/archives/C4/p444"
+OUT_S = "\n".join([
+    "NEW MENTIONS: 1   (watched user: @sam)   now: Fri 2026-11-06 11:05 +07",
+    "",
+    "### Mention 1 -- #ops -- from Kim at Fri 2026-11-06 11:00",
+    f"Permalink: {P4}",
+    "Mention: @sam please review acme/api#12",
+    f"review: {A1} (acme/api#12) -> cd ~/code && omp --resume {A1}",
+])
+REPLY_S = (f"Started a fix.\nomp fix: {A2} (acme/api#13) -> cd ~/code && omp --resume {A2}\n"
+           f"The review is `omp --resume {A1}`.")
+# Sessions hook stub: logs each call, then prints the file / garbage / fails as argv[1] says.
+SESS = """\
+import sys
+with open(%r, "a") as f:
+    f.write("call\\n")
+mode = sys.argv[1]
+if mode == "ok":
+    print(open(%r).read())
+elif mode == "text":
+    print("this is not json")
+else:
+    sys.stderr.write("boom: no table\\n")
+    sys.exit(3)
+"""
+
+
+class SessionsBase(TriageBase):
+    def setUp(self):
+        super().setUp()
+        c = sqlite3.connect(self.home / "state.db")
+        c.execute("INSERT INTO sessions VALUES (?,?,?,?,?,?)",
+                  ("s3", "cron", "slack-mention-digest \u00b7 Nov 06 11:05", "m-1", self.now - 1800, 2))
+        c.executemany("INSERT INTO messages(session_id, role, content, timestamp) VALUES (?,?,?,?)",
+                      [("s3", "user", INTRO + OUT_S + PROMPT, self.now), ("s3", "assistant", REPLY_S, self.now + 1)])
+        c.commit()
+        c.close()
+        self.sess_log = Path(self.tmp.name) / "sess.calls"
+        self.sess_data = Path(self.tmp.name) / "sess.json"
+        dash.SESSIONS.clear()
+        dash.REPORTS.clear()
+        self.sessions()
+
+    def sessions(self, mode="ok", rows=()):
+        """Point the sessions hook at a stub that prints `rows`; forget the cached answer."""
+        self.sess_data.write_text(json.dumps({"sessions": list(rows)}))
+        self._stub("SLACK_DASHBOARD_SESSIONS_CMD", "sess.py", SESS % (str(self.sess_log), str(self.sess_data)), mode)
+        dash.SESSIONS.clear()
+
+    def row(self, sid, **kw):
+        return dict({"session": sid, "kind": "review", "targets": ["acme/api#12"], "agent": "omp",
+                     "first_run": "2026-11-06T11:00:00+07:00", "last_run": "2026-11-06T11:02:00+07:00",
+                     "runs": 2, "running": False, "pid": None, "log": None,
+                     "resume": f"cd ~/code && omp --resume {sid}"}, **kw)
+
+    def autos(self):
+        d = dash.followups()
+        return {f["session"]: f for f in d["items"] if f["mode"] == "auto"}, d
+
+
+class SessionsTest(SessionsBase):
+    def test_find_sessions(self):
+        f = dash.find_sessions
+        self.assertEqual(f(OUT_S), [{"id": A1, "kind": "review"}])
+        self.assertEqual(f(f"omp fix: resumed {A2} (acme/api#13, aaa..bbb) -> cd ~/c && omp --resume {A2}\n"
+                           f"then run claude --resume {A1}.\nreview: busy {A1} (update queued)"),
+                         [{"id": A2, "kind": "fix"}, {"id": A1, "kind": "review"}])
+        self.assertEqual(f("support: sess_12345 (OPS-1)"), [{"id": "sess_12345", "kind": "support"}])
+        self.assertEqual(f(f"open it: omp --resume {A1}"), [{"id": A1, "kind": "agent"}])
+        for text in ("review: skipped (not a review request)", "review: failed (boom; log /tmp/x.err)",
+                     f"review: (dry run, would resume {A1} for: acme/api#12)",
+                     "    fix: database (prod) is down", "omp --resume S1", "review: started (log /tmp/a.log)",
+                     "", None):
+            self.assertEqual(f(text), [], text)
+
+    def test_rows_name_their_sessions(self):
+        by_key = {m["key"]: m["sessions"] for m in dash.mentions(DIGEST)["items"]}
+        self.assertEqual((by_key[P4], by_key[P1]), ([{"id": A1, "kind": "review"}], []))
+        r = next(r for r in dash.replies(DIGEST)["items"] if r["session_id"] == "s3")
+        self.assertEqual(r["sessions"], [{"id": A2, "kind": "fix"}, {"id": A1, "kind": "agent"}])
+        self.assertEqual(r["mentions"][0]["sessions"], [{"id": A1, "kind": "review"}])
+
+    def test_auto_threads_with_hook_status(self):
+        self.sessions(rows=[self.row(A1, running=True, pid=os.getpid(), log="/nope.jsonl")])
+        autos, d = self.autos()
+        a, b = autos[A1], autos[A2]
+        self.assertEqual(
+            (a["id"], a["kind"], a["auto_kind"], a["targets"], a["running"], a["status"], a["sources"],
+             a["resume"], a["at"], a["answer"], a["done"]),
+            ("s:" + A1, "auto", "review", ["acme/api#12"], True, "running", [P4, "run:s3"],
+             f"cd ~/code && omp --resume {A1}", "2026-11-06T11:02:00+07:00", "", False))
+        self.assertEqual(a["source_labels"][0], "Kim, #ops")
+        self.assertTrue(a["source_labels"][1].startswith("bot reply, "))
+        # the hook does not know A2: built from the text alone
+        self.assertEqual((b["auto_kind"], b["status"], b["running"], b["targets"], b["resume"], b["sources"]),
+                         ("fix", "unknown", False, [], None, ["run:s3"]))
+        datetime.fromisoformat(b["at"])
+        self.assertEqual((d["open"], "note" in d), (2, False))
+        dash.followups()
+        self.assertEqual(self.sess_log.read_text(), "call\n")  # cached: one hook call per refresh
+
+    def test_final_report_from_the_hook_log(self):
+        log = ReportTest.json_log(self)
+        self.sessions(rows=[self.row(A1, log=str(log))])
+        a = self.autos()[0][A1]
+        self.assertEqual((a["status"], a["answer"]), ("idle", "Final **report**\n- one finding"))
+        with mock.patch.object(dash, "final_report", side_effect=AssertionError("parsed twice")):
+            self.assertEqual(self.autos()[0][A1]["answer"], a["answer"])  # unchanged file: cached
+        (Path(self.tmp.name) / "dir.jsonl").mkdir()
+        with mock.patch.object(dash, "final_report", side_effect=AssertionError("must not be read")):
+            for bad in (os.path.relpath(log), str(Path(self.tmp.name) / "dir.jsonl"), 5, None):
+                self.sessions(rows=[self.row(A1, log=bad)])
+                self.assertEqual(self.autos()[0][A1]["answer"], "", bad)
+            with mock.patch.object(dash, "LOG_BYTES", 10):
+                dash.REPORTS.clear()
+                self.sessions(rows=[self.row(A1, log=str(log))])
+                self.assertEqual(self.autos()[0][A1]["answer"], "")
+
+    def test_hook_failure_still_builds_the_threads(self):
+        for mode, why in (("fail", "boom: no table"), ("text", "bad JSON")):
+            self.sessions(mode)
+            autos, d = self.autos()
+            self.assertEqual({(f["status"], f["running"], f["answer"]) for f in autos.values()},
+                             {("unknown", False, "")})
+            self.assertEqual((sorted(autos), d["open"]), (sorted([A1, A2]), 2))
+            self.assertEqual(d["note"], "sessions hook failed: " + why)
+        os.environ["SLACK_DASHBOARD_SESSIONS_CMD"] = "/nonexistent/sessions-hook"
+        dash.SESSIONS.clear()
+        self.assertTrue(dash.followups()["note"].startswith("sessions hook failed: "))
+
+    def test_default_hook_is_the_bundled_script(self):
+        os.environ.pop("SLACK_DASHBOARD_SESSIONS_CMD")
+        argv = dash.sessions_cmd()
+        self.assertEqual((os.path.basename(argv[1]), argv[2:]), ("review_spawn.py", ["--sessions", "--json"]))
+        (self.home / ".env").write_text("SLACK_DASHBOARD_SESSIONS_CMD=/opt/bin/sess 'a b' --json\n")
+        self.assertEqual(dash.sessions_cmd(), ["/opt/bin/sess", "a b", "--json"])
+
+    def test_done_is_kept_in_step_with_the_sources(self):
+        k1, k2 = "s:" + A1, "s:" + A2
+        # P4 has one thread (A1): ticking it ticks P4; run:s3 still has A2 open
+        self.assertEqual(dash.set_triage(k1, done=True)["changed"], [k1, P4])
+        self.assertEqual(self.autos()[1]["open"], 1)
+        self.assertEqual(dash.set_triage("run:s3", done=True)["changed"], ["run:s3", k2])
+        autos, d = self.autos()
+        self.assertEqual(([autos[A1]["done"], autos[A2]["done"]], d["open"]), ([True, True], 0))
+        datetime.fromisoformat(autos[A2]["done_at"])
+        self.assertEqual(dash.set_triage(k2, done=False)["changed"], [k2])  # the source stays done
+        self.assertEqual(dash.set_triage(k2, done=True)["changed"], [k2])
+        for key, kw in (("s:" + "0" * 12, {"done": True}), ("s:", {"done": True}), (k1, {"note": "n"}),
+                        (k1, {"followup": True})):
+            with self.assertRaises(dash.BadRequest, msg=key):
+                dash.set_triage(key, **kw)
+
+    def test_last_open_followup_closes_the_auto_thread_and_its_source(self):
+        self.hook("ok")
+        f = self.go("s:" + A2, "and now?", thread=False)
+        kf = "f:" + f["id"]
+        self.assertEqual(dash.set_triage("s:" + A1, done=True)["changed"], ["s:" + A1, P4])
+        self.assertEqual(dash.set_triage(kf, done=True)["changed"], [kf, "s:" + A2, "run:s3"])
+        g = self.go("s:" + A2, "once more", thread=False)
+        dash.set_triage("s:" + A2, done=False)
+        r = dash.set_triage("s:" + A2, done=True)  # ticking an auto thread ticks what hangs under it
+        self.assertEqual(r["changed"], ["s:" + A2, "f:" + g["id"]])
+
+    def test_follow_up_on_an_auto_thread_resumes_that_session(self):
+        self.hook("ok")
+        f = self.go("s:" + A2, "push the fix", thread=False)
+        req, = self.hook_calls()
+        self.assertEqual((req["key"], req["session"], req["note"]), ("s:" + A2, A2, "push the fix"))
+        self.assertIn(REPLY_S, req["block"])
+        self.assertEqual((f["source_key"], f["source_label"]), ("s:" + A2, "omp fix feedbeef"))
+        with self.assertRaises(dash.BadRequest):
+            self.go("s:" + "0" * 12)
+        self.assertEqual(len(self.hook_calls()), 1)
+
+
+class NoSessionsTest(TriageBase):
+    def test_no_session_in_the_text_means_no_hook_call(self):
+        marker = Path(self.tmp.name) / "called"
+        self._stub("SLACK_DASHBOARD_SESSIONS_CMD", "sess.py", SESS % (str(marker), str(marker)), "fail")
+        dash.SESSIONS.clear()
+        self.assertEqual(dash.followups(), {"items": [], "open": 0})
+        self.assertFalse(marker.exists())
+
+
+class SessionsHttpTest(SessionsBase, HttpBase):
+    def test_api(self):
+        self.sessions(rows=[self.row(A1)])
+        d = json.loads(self.req("GET", "/api/followups")[2])
+        self.assertEqual(sorted((f["id"], f["mode"], f["status"]) for f in d["items"]),
+                         sorted([("s:" + A1, "auto", "idle"), ("s:" + A2, "auto", "unknown")]))
+        items = json.loads(self.req("GET", f"/api/mentions?job={DIGEST}&hours=24")[2])["items"]
+        self.assertEqual({m["key"]: m["sessions"] for m in items}[P4], [{"id": A1, "kind": "review"}])
+        r = json.loads(self.req("GET", "/api/replies")[2])["items"][0]
+        self.assertEqual((r["session_id"], [s["id"] for s in r["sessions"]]), ("s3", [A2, A1]))
+        post = lambda body: self.post(body, path="/api/triage")  # noqa: E731
+        code, _, raw = post({"key": "s:" + A1, "done": True})
+        self.assertEqual((code, json.loads(raw)["changed"]), (200, ["s:" + A1, P4]))
+        self.assertEqual(post({"key": "s:" + "0" * 12, "done": True})[0], 400)
+        self.assertEqual(self.post({"key": "s:" + A1, "done": False}, token="wrong", path="/api/triage")[0], 403)
+
+
 if __name__ == "__main__":
     unittest.main()

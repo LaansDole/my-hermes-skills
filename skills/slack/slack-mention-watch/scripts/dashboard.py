@@ -10,7 +10,9 @@ $HERMES_HOME/scripts/.slack-dashboard-triage.json) and, for a follow-up only, on
 command or the follow-up hook plus the images of that Slack thread under
 $HERMES_HOME/cache/slack-followup-files/. Slack is only read, only for a follow-up with "Include
 Slack thread and images" on (conversations.replies through watch_mentions.api, image downloads
-from files.slack.com). Every SQLite open is read-only.
+from files.slack.com). Every SQLite open is read-only. When a notification or a bot reply names an
+agent session, the read-only sessions hook (SLACK_DASHBOARD_SESSIONS_CMD, default
+`review_spawn.py --sessions --json`) is run for the status of those sessions.
 
 Run:  python3 dashboard.py [--port 8090] [--job ID ...] [--open]      (--check: inspect and exit)
 """
@@ -208,6 +210,38 @@ def _pick(job_id, ids):
 
 # --- bot replies and the mentions they were given ---------------------------------------------
 
+# An agent session named in a notification block or a bot reply: the resume command (canonical,
+# anywhere on the line), else a spawn line "review: <id> (...)" / "omp fix: resumed <id> (...)".
+RESUME_RE = re.compile(r"--resume ([A-Za-z0-9_-]{8,})")
+SPAWN_RE = re.compile(r"(?:omp )?(review|fix|support|followup): (?:resumed |busy )?"
+                      r"([0-9a-f]{8}-[0-9a-f-]{20,}|[A-Za-z0-9_-]{8,}(?= \())")
+SESSIONS_TIMEOUT, SESSIONS_TTL = 20, 25  # seconds: the sessions hook; its answer is kept that long
+LOG_BYTES = 64 * 2 ** 20  # a session log above this is not read for its final report
+
+
+def find_sessions(text):
+    """[{id, kind}] of the sessions a text names, in order, one per id. One session per line: the
+    id after `--resume`, else the one of a spawn line. kind: the word before the colon of a
+    spawn line, "agent" when only resume commands name the session. Skipped / failed / dry-run
+    lines carry no id."""
+    out = {}
+    for line in str(text or "").splitlines():
+        spawn, resume = SPAWN_RE.match(line), RESUME_RE.search(line)
+        sid = resume[1] if resume else spawn[2] if spawn else None
+        if sid and out.get(sid, "agent") == "agent":
+            out[sid] = spawn[1] if spawn else "agent"
+    return [{"id": sid, "kind": kind} for sid, kind in out.items()]
+
+
+def kind_label(kind):
+    return "agent" if kind == "agent" else f"omp {kind}"
+
+
+def reply_label(started_at):
+    at = datetime.fromisoformat(started_at)
+    return f"bot reply, {at:%a} {at.day} {at:%b %H:%M}"
+
+
 def parse_mentions(text):
     """Mention blocks of a `watch_mentions.py --digest` output embedded in a cron prompt. Hermes
     fences the script output, so parsing runs from the `NEW MENTIONS:` header to the closing
@@ -271,11 +305,14 @@ def _runs(job_id, ids, since=0):
                     user = content if user is None else user
                 elif content.strip():
                     reply = content.strip()
+            mentions_ = parse_mentions(user)
+            for m in mentions_:
+                m["sessions"] = find_sessions(m["block"])
             out.append({"session_id": sid, "job": job, "model": model,
                         "started_at": datetime.fromtimestamp(float(started or 0)).astimezone()
                         .isoformat(),
                         "silent": reply == "[SILENT]", "reply": reply,
-                        "mentions": parse_mentions(user)})
+                        "sessions": find_sessions(reply), "mentions": mentions_})
     return out
 
 
@@ -445,7 +482,8 @@ def _target(key, ids, fus=None):
     (how a follow-up names its source) and `links` (the Slack permalinks whose threads are its
     context): a mention the bot was given in MAX_HOURS; for "run:<session id>" that bot reply
     with the mentions it was given; for "f:<id>" the source of that follow-up, its question and
-    answer appended to the block. None when nothing carries the key."""
+    answer appended to the block; for "s:<agent session id>" (an auto thread) the first source
+    that names the session. None when nothing carries the key."""
     if not isinstance(key, str) or not key:
         return None
     if key.startswith("f:"):
@@ -459,15 +497,18 @@ def _target(key, ids, fus=None):
                    + (f"\nAnswer:\n{f['answer']}" if f.get("answer") else ""))
         return {**t, "block": t["block"] + earlier,
                 "label": "follow-up: " + (q[:60] or str(f.get("mode")))}
+    if key.startswith("s:"):
+        d = detect(ids).get(key[2:])
+        t = d and next(filter(None, (_target(k, ids, fus) for k in d["sources"])), None)
+        return t and {**t, "label": f"{kind_label(d['kind'])} {key[2:10]}"}
     if key.startswith("run:"):
         r = next((r for r in _runs(None, ids) if r["session_id"] == key[4:]), None)
         if r is None:
             return None
         links = [m["permalink"] for m in r["mentions"] if m["permalink"].startswith("https://")]
-        at = datetime.fromisoformat(r["started_at"])
         return {"permalink": links[0] if links else "", "channel": "bot reply",
                 "sender": r["job"] or "bot", "at": r["started_at"], "links": links,
-                "label": f"bot reply, {at:%a} {at.day} {at:%b %H:%M}",
+                "label": reply_label(r["started_at"]),
                 "block": f"Bot reply ({r['started_at']}):\n{r['reply']}\n\nMentions given to this"
                          " run:\n\n" + ("\n\n".join(m["block"] for m in r["mentions"]) or "(none)")}
     m = next((m for m in mentions(None, MAX_HOURS, ids)["items"] if m["key"] == key), None)
@@ -482,21 +523,26 @@ def _check_note(note):
 
 def set_triage(key, done=None, note=None, followup=None, ids=None):
     """Change one key. "Dealt with" is kept in step between a source (mention or bot reply) and
-    its follow-ups: ticking a source ticks every follow-up under it; ticking the last open
-    follow-up of a source ticks the source. Unticking only unticks the key itself. `changed`
-    lists every key whose done value this call flipped."""
+    its threads (follow-ups, and auto threads "s:<session id>"): ticking a source ticks every
+    thread under it; ticking the last open thread of a source ticks the source. An auto thread
+    is itself the source of the follow-ups sent on it. Unticking only unticks the key itself.
+    `changed` lists every key whose done value this call flipped."""
     if any(v is not None and not isinstance(v, bool) for v in (done, followup)):
         raise BadRequest("done and followup must be true or false")
     _check_note(note)
     if done is None and note is None and followup is None:
         raise BadRequest("nothing to change")
-    is_fu = isinstance(key, str) and key.startswith("f:")  # a follow-up: only "dealt with"
-    if is_fu and (done is None or note is not None or followup is not None):
+    is_fu = isinstance(key, str) and key.startswith("f:")
+    is_auto = isinstance(key, str) and key.startswith("s:")
+    # a follow-up or an auto thread: only "dealt with"
+    if (is_fu or is_auto) and (done is None or note is not None or followup is not None):
         raise BadRequest("unknown key")
-    # a key is accepted only if the store has it or a mention / bot reply carries it: no
-    # arbitrary key spam
-    if not is_fu and not (isinstance(key, str) and key in load_triage()) \
-            and _target(key, ids) is None:
+    found = detect(ids) if done or is_auto else {}
+    autos = {"s:" + sid: d["sources"] for sid, d in found.items()}
+    # a key is accepted only if the store has it or a mention / bot reply / current auto thread
+    # carries it: no arbitrary key spam
+    if is_auto and key not in autos or not (is_fu or is_auto) and not (
+            isinstance(key, str) and key in load_triage()) and _target(key, ids) is None:
         raise BadRequest("unknown key")
 
     def go(items, fus):
@@ -520,13 +566,34 @@ def set_triage(key, done=None, note=None, followup=None, ids=None):
             changed.append(key)
         e["updated_at"] = _now()
         if done:
-            root = root_key(key, fus)
-            under = [fid for fid in fus if root_key("f:" + fid, fus) == root]
-            if not is_fu:
-                changed += ["f:" + fid for fid in under if _mark(fus[fid], True)]
-            elif isinstance(root, str) and root and not root.startswith("f:") \
-                    and all(fus[fid].get("done") for fid in under) and _mark(entry(root), True):
-                changed.append(root)
+            def under(root):
+                return [fid for fid in fus if root_key("f:" + fid, fus) == root]
+
+            def tick(k):  # a source or an auto thread takes along what hangs under it
+                changed.extend("f:" + fid for fid in under(k) if _mark(fus[fid], True))
+                for a, srcs in autos.items():
+                    if k in srcs:
+                        if _mark(entry(a), True):
+                            changed.append(a)
+                        tick(a)
+
+            def closed(src):  # every follow-up and auto thread of a source is done
+                return all(fus[fid].get("done") for fid in under(src)) and all(
+                    items.get(a, {}).get("done") for a, srcs in autos.items() if src in srcs)
+
+            top = key
+            if is_fu:  # the last open follow-up of a source (or of an auto thread) ticks it
+                top = root_key(key, fus)
+                if isinstance(top, str) and top and not top.startswith("f:") and closed(top) \
+                        and _mark(entry(top), True):
+                    changed.append(top)
+                else:
+                    top = None
+            else:
+                tick(key)
+            for src in autos.get(top, ()):  # the last open auto thread of a source ticks it
+                if closed(src) and _mark(entry(src), True):
+                    changed.append(src)
         return {"ok": True, "key": key, "triage": e, "changed": changed}
 
     return _edit(go)
@@ -783,11 +850,11 @@ def start_followup(key, question=None, mode=None, thread=True, ids=None, wait=Fa
                        and f.get("mode") == "agent"), key=lambda f: str(f.get("at")), reverse=True)
         if mode == "agent" and any(f.get("status") == "running" for f in mine):
             raise BadRequest("an agent follow-up for this is already starting")  # double click
-        # resume: the newest agent session on this source; a follow-up of an agent follow-up
-        # continues that one
-        session = next((f["session"] for f in [fus.get(key[2:], {}) if key.startswith("f:")
-                                               else {}, *mine]
-                        if f.get("mode") == "agent" and f.get("session")), None)
+        # resume: the session of an auto thread; else the newest agent session on this source;
+        # a follow-up of an agent follow-up continues that one
+        session = key[2:] if key.startswith("s:") else next(
+            (f["session"] for f in [fus.get(key[2:], {}) if key.startswith("f:") else {}, *mine]
+             if f.get("mode") == "agent" and f.get("session")), None)
         now = _now()
         f = {"id": uuid.uuid4().hex[:12], "source_key": key, "source_label": target["label"],
              "at": now, "mode": mode, "question": question, "context": None, "status": "running",
@@ -841,11 +908,130 @@ def final_report(path):
     return text, ended
 
 
-def followups():
-    """{items: every follow-up newest first, each with `running`; open: how many are not done}.
-    Settles what has finished since the last call: a follow-up left "running" by a dashboard that
-    stopped fails; an agent whose process is gone gets its final report, cached in the store."""
-    fus, now, fixes = load_store()[1], time.time(), {}
+# --- sessions named in notifications and bot replies: auto threads -----------------------------
+
+def detect(ids=None):
+    """{agent session id: {"kind", "sources": [triage keys], "labels": [how each source reads],
+    "at": newest naming run}} over every mention block and bot reply the watched jobs have."""
+    out = {}
+    try:
+        runs = _runs(None, ids)
+    except BadRequest:  # no watched job
+        return out
+    for r in reversed(runs):  # oldest first: sources in the order they named the session
+        named = [(mention_key(m), f"{m['sender']}, {m['channel']}", m["sessions"])
+                 for m in r["mentions"]]
+        named.append(("run:" + r["session_id"], reply_label(r["started_at"]), r["sessions"]))
+        for key, label, found in named:
+            for s in found:
+                d = out.setdefault(s["id"], {"kind": "agent", "sources": [], "labels": []})
+                d["at"] = r["started_at"]
+                if d["kind"] == "agent":
+                    d["kind"] = s["kind"]
+                if key not in d["sources"]:
+                    d["sources"].append(key)
+                    d["labels"].append(label)
+    return out
+
+
+def sessions_cmd():
+    """argv of the sessions hook: SLACK_DASHBOARD_SESSIONS_CMD, else the bundled session table."""
+    return _argv("SLACK_DASHBOARD_SESSIONS_CMD") or [
+        sys.executable, str(HERE / "review_spawn.py"), "--sessions", "--json"]
+
+
+SESSIONS = {}  # "last": (argv, time, answer) of the newest sessions hook call
+REPORTS = {}  # log path -> ((size, mtime), final report). ponytail: never pruned, one per session
+
+
+def hook_sessions():
+    """({session id: its entry}, "" or why the hook failed). One run of the sessions hook (argv
+    list, no shell, no stdin; stdout is one JSON object {"sessions": [...]}), kept for
+    SESSIONS_TTL seconds: one call per page refresh at most."""
+    argv, now = sessions_cmd(), time.time()
+    last = SESSIONS.get("last")
+    if last and last[0] == argv and 0 <= now - last[1] < SESSIONS_TTL:
+        return last[2]
+    try:
+        r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=SESSIONS_TIMEOUT,
+                           env={**os.environ, "HERMES_DOTENV": str(dotenv_path())})
+        if r.returncode != 0:
+            raise OSError((r.stderr.strip() or f"exit {r.returncode}")[-200:])
+        try:
+            rows = json.loads(r.stdout)["sessions"]
+            out = ({s["session"]: s for s in rows
+                    if isinstance(s, dict) and isinstance(s.get("session"), str)}, "")
+        except (ValueError, KeyError, TypeError):
+            raise OSError("bad JSON") from None
+    except subprocess.TimeoutExpired:
+        out = ({}, f"sessions hook failed: no answer in {SESSIONS_TIMEOUT} s")
+    except OSError as e:
+        out = ({}, f"sessions hook failed: {e}")
+    SESSIONS["last"] = (argv, now, out)
+    return out
+
+
+def _report(path):
+    """The final report in a log the sessions hook names: an absolute path to a regular file of
+    at most LOG_BYTES, else "". Parsed once per (size, mtime)."""
+    try:
+        if not (isinstance(path, str) and os.path.isabs(path) and os.path.isfile(path)):
+            return ""
+        st = os.stat(path)
+    except OSError:
+        return ""
+    if st.st_size > LOG_BYTES:
+        return ""
+    sig = (st.st_size, st.st_mtime_ns)
+    if REPORTS.get(path, (None,))[0] != sig:
+        REPORTS[path] = (sig, final_report(path)[0][:ANSWER_MAX])
+    return REPORTS[path][1]
+
+
+def auto_threads(ids=None, store=None):
+    """(one "auto" item per session named in a notification or bot reply, "" or the hook's
+    failure). Status, targets, resume command and final report come from the sessions hook; a
+    session it does not know (or a failed hook) is built from the text alone, status "unknown".
+    The hook only runs when the text names a session."""
+    found = detect(ids)
+    if not found:
+        return [], ""
+    known, note = hook_sessions()
+    store = load_triage() if store is None else store
+    out = []
+    for sid, d in found.items():
+        h = known.get(sid) or {}
+
+        def text(k):
+            return h[k] if isinstance(h.get(k), str) and h[k] else None
+
+        try:
+            at = datetime.fromisoformat(text("last_run") or "").isoformat()
+        except ValueError:
+            at = d["at"]
+        running, e = h.get("running") is True, store.get("s:" + sid) or {}
+        targets, runs = h.get("targets"), h.get("runs")
+        out.append({
+            "id": "s:" + sid, "kind": "auto", "mode": "auto", "session": sid, "at": at,
+            "auto_kind": d["kind"] if d["kind"] != "agent" else text("kind") or "agent",
+            "agent": text("agent"), "runs": runs if type(runs) is int else None,
+            "targets": [t for t in targets if isinstance(t, str)] if isinstance(targets, list) else [],
+            "sources": d["sources"], "source_labels": d["labels"], "source_key": d["sources"][0],
+            "source_label": d["labels"][0], "question": "", "context": None, "message": "",
+            "status": "running" if running else "idle" if h else "unknown", "running": running,
+            "resume": text("resume"), "answer": "" if running else _report(h.get("log")),
+            "done": bool(e.get("done")), "done_at": e.get("done_at")})
+    return out, note
+
+
+def followups(ids=None):
+    """{items: every follow-up (`kind` "followup") and every auto thread (`kind` "auto", id
+    "s:<session id>") newest first, each with `running`; open: how many are not done; note: only
+    when the sessions hook failed}. Settles what has finished since the last call: a follow-up
+    left "running" by a dashboard that stopped fails; an agent whose process is gone gets its
+    final report, cached in the store."""
+    (store, fus), now, fixes = load_store(), time.time(), {}
     for fid, f in fus.items():
         if f.get("status") == "running":
             try:
@@ -864,12 +1050,14 @@ def followups():
                 fixes[fid] = {"status": "answered", "answer": text[:ANSWER_MAX]}
     for fid, fix in fixes.items():
         fus[fid] = _set_followup(fid, **fix) or fus[fid]
+    autos, note = auto_threads(ids, store)
+    mine = [{**f, "kind": "followup", "running": f.get("status") == "running" or (
+        f.get("mode") == "agent" and f.get("status") == "started" and _alive(f.get("pid")))}
+        for f in fus.values()]
     # reversed first: two follow-ups in the same second keep the later one on top (stable sort)
-    items = sorted(reversed(list(fus.values())), key=lambda f: str(f.get("at")), reverse=True)
-    return {"items": [{**f, "running": f.get("status") == "running" or (
-                f.get("mode") == "agent" and f.get("status") == "started"
-                and _alive(f.get("pid")))} for f in items],
-            "open": sum(not f.get("done") for f in items)}
+    items = sorted(reversed(mine + autos), key=lambda f: str(f.get("at")), reverse=True)
+    return {"items": items, "open": sum(not f.get("done") for f in items),
+            **({"note": note} if note else {})}
 
 
 # --- run activity ------------------------------------------------------------------------------
@@ -1106,7 +1294,7 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/reviews":
                 return self._send(200, reviews())
             if url.path == "/api/followups":
-                return self._send(200, followups())
+                return self._send(200, followups(ids))
             return self._send(404, {"error": "not found"})
         except BadRequest as e:
             return self._send(400, {"error": str(e)})
@@ -1284,6 +1472,13 @@ h1, h2, h3, p { margin: 0; }
                        font-weight: 600; line-height: 1.5; white-space: nowrap; }
 .chip { display: inline-flex; align-items: center; gap: 5px; letter-spacing: 0.04em;
         text-transform: uppercase; }
+/* AUTO: a session the watcher started on its own. The follow violet with a 1px ring in its ink,
+   so it reads apart from AGENT without a new colour. A session link is a chip that keeps its case. */
+.t-auto { --t: var(--follow-t); --i: var(--follow); }
+.chip.t-auto { box-shadow: inset 0 0 0 1px currentColor; }
+a.chip { letter-spacing: 0; text-transform: none; }
+.links { margin-top: 6px; }
+.extra a { color: var(--dim, var(--accent)); text-decoration: underline; }
 .pill { min-width: 0; overflow: hidden; text-overflow: ellipsis; }  /* a long channel name is cut */
 .count { min-width: 1.75em; margin-left: 2px; text-align: center; }
 .count:empty { display: none; }
@@ -1861,8 +2056,9 @@ const BLANK = {done: false, done_at: null, followup: false};
 const tri = m => m.triage || BLANK;
 const uid = k => uids.get(k) || uids.set(k, uids.size + 1).get(k);
 const isDone = g => g.every(x => tri(x).done);
-// The follow-ups of these sources, newest first (the order /api/followups gives).
-const fusOf = keys => followData ? followData.items.filter(f => keys.includes(f.source_key)) : [];
+// The follow-ups of these sources, newest first (the order /api/followups gives). Auto threads are
+// not follow-ups of their sources: a row links to them with a session chip instead.
+const fusOf = keys => followData ? followData.items.filter(f => f.mode !== 'auto' && keys.includes(f.source_key)) : [];
 const isFollow = g => !isDone(g) && (g.some(x => tri(x).followup) || fusOf(g.map(x => x.key)).some(f => !tri(f).done));
 // Everything on the page that carries one of these triage keys: notifications, bot replies, the
 // mentions inside them (a mention has the same key on both tabs) and follow-ups ("f:<id>").
@@ -1936,13 +2132,25 @@ function resumeLine(cmd) {
 const STATUS = {running: 't-ok', answered: 't-ok', started: 't-ok', failed: 't-err'};
 const statusOf = f => f.running ? 'running' : String(f.status || '');
 const statusWord = f => chip(STATUS[statusOf(f)] || 't-mute', statusOf(f), statusOf(f) === 'running');
-// Switch to the tab that holds a triage key, scroll to its row and outline it for a moment.
+// Switch to the tab that holds a triage key, scroll to its row and outline it for a moment. An
+// auto thread ("s:<session id>") is always shown: the Follow-ups filters that hide it are cleared.
 async function jumpTo(key) {
-  const [name, id] = key.startsWith('f:') ? ['followups', 'fup-' + key.slice(2)]
+  const auto = key.startsWith('s:');
+  const [name, id] = key.startsWith('f:') ? ['followups', 'fup-' + key.slice(2)] : auto ? ['followups', 'fup-' + key]
     : key.startsWith('run:') ? ['replies', 'run-' + uid(key)] : ['notifications', 'm-' + uid(key)];
   await show(name, false, true);
-  const e = $(id);
-  if (!e) return flash('That source is not on the page: it is older than what is loaded, or a filter hides it.', true);
+  if (auto) {
+    const t = followData && fuThreads(followData.items).threads.find(t => t.some(x => x.key === key));
+    const off = t ? hiddenBy(t, F.followups) : [];
+    for (const k of off) F.followups[k] = defaults('followups')[k];
+    if (off.length) { saveFilters(); syncBar('followups'); paintFollowups(); }
+    history.replaceState(null, '', '#followups/' + key);  // the deep link of this thread
+  }
+  const turn = $(id), e = auto && turn ? turn.closest('.run') : turn;
+  if (!e) {
+    return flash(auto ? 'That session is not on the page: no loaded notification or bot reply names it.'
+      : 'That source is not on the page: it is older than what is loaded, or a filter hides it.', true);
+  }
   for (let d = e.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
   e.classList.add('jump');
   e.tabIndex = -1;
@@ -1954,6 +2162,33 @@ function linkTo(key, text, label) {
   const b = el('button', {type: 'button', class: 'link', 'aria-label': label}, text);
   b.addEventListener('click', () => jumpTo(key));
   return b;
+}
+// A session named in a notification or a bot reply links to its thread on Follow-ups. A real link:
+// "#followups/s:<id>" also opens that thread when the page loads with it. The label takes the kind
+// of the thread, so a reply that only quotes the resume command reads like the row that started it.
+const sessLabel = kind => kind === 'agent' ? 'agent' : 'omp ' + kind;
+const kindOf = s => ((followData ? followData.items : []).find(f => f.id === 's:' + s.id) || {}).auto_kind || s.kind;
+function sessLink(s, text, cls) {
+  const a = el('a', {href: '#followups/s:' + s.id, class: cls || '',
+    'aria-label': 'Open in Follow-ups: ' + sessLabel(kindOf(s)) + ' session ' + s.id.slice(0, 8)}, text);
+  a.addEventListener('click', e => { e.preventDefault(); jumpTo('s:' + s.id); });
+  return a;
+}
+const sessChips = ss => (ss || []).map(s => sessLink(s, sessLabel(kindOf(s)) + ' ' + s.id.slice(0, 8), 'chip t-follow'));
+// In a rendered text, the first place that spells a session id becomes that link.
+function linkIds(root, ss) {
+  for (const s of ss || []) {
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n; (n = w.nextNode());) {
+      const i = n.data.indexOf(s.id);
+      if (i < 0 || n.parentElement.closest('a')) continue;
+      const mid = n.splitText(i);
+      mid.splitText(s.id.length);
+      mid.replaceWith(sessLink(s, s.id));
+      break;
+    }
+  }
+  return root;
 }
 const DEFAULT_Q = 'Default instruction: work out what is being asked';
 function recentItem(f) {
@@ -2046,6 +2281,7 @@ function mentionRow(g, scope, plain) {
   const m = g[0], n = g.length, label = m.sender + ', ' + at(m.at), id = scope + uid(m.key);
   const reacted = (g.find(x => x.reacted) || m).reacted, review = (g.find(x => x.review) || m).review;
   const links = g.filter(x => typeof x.permalink === 'string' && x.permalink.startsWith('https://'));
+  const sessions = [...new Map(g.flatMap(x => x.sessions || []).map(s => [s.id, s])).values()];
   const c = controls(id, g, label, scope === 'n' ? MOVED : MARKED);
   return el('article', {class: 'row' + (isDone(g) ? ' done' : ''), id: 'm-' + (scope === 'n' ? '' : scope) + uid(m.key)},
     c.tick,
@@ -2056,7 +2292,8 @@ function mentionRow(g, scope, plain) {
       ...mentionText(id, m.text),
       n > 1 ? el('p', {class: 'extra'}, n === 2 ? 'sent twice' : 'sent ' + n + ' times') : null,
       reacted ? el('p', {class: 'extra'}, 'Reacted: ' + reacted.replace(/:([\w+-]+):/g, '$1')) : null,
-      review ? el('p', {class: 'extra mono'}, 'review: ' + review) : null,
+      review ? linkIds(el('p', {class: 'extra mono'}, 'review: ' + review), sessions) : null,
+      sessions.length ? el('p', {class: 'line links'}, ...sessChips(sessions)) : null,
       c.panel),
     el('span', {class: 'at num'}, stamp(atDate(m.at) || m.at), el('span', {class: 'acts'},
       ...links.flatMap((x, i) => [sep(), el('a', {href: x.permalink,
@@ -2190,9 +2427,9 @@ function runCard(r) {
     el('div', {class: 'run-head'}, c.tick, el('span', {class: 'who num'}, stamp(r.started_at)),
       el('span', {class: 'quiet'}, r.model || 'model unknown'),
       r.silent ? chip('t-mute', 'Silent') : null,
-      looksFailed(r.reply) ? chip('t-err', 'Error') : null, c.more),
-    r.silent ? null : el('div', {class: 'reply'}, ...(r.reply ? markdown(r.reply) : [el('p', null,
-      '(no reply recorded for this run)')])),
+      looksFailed(r.reply) ? chip('t-err', 'Error') : null, ...sessChips(r.sessions), c.more),
+    r.silent ? null : linkIds(el('div', {class: 'reply'}, ...(r.reply ? markdown(r.reply) : [el('p', null,
+      '(no reply recorded for this run)')])), r.sessions),
     c.panel,
     n ? d : el('p', {class: 'extra'}, 'No mention blocks in this run.'));
 }
@@ -2235,11 +2472,14 @@ function rootOf(f, byId) {
   return f;
 }
 // Threads newest activity first, each a list of turns newest first. A thread is one session; a
-// follow-up without a session joins its parent follow-up's thread (so Ask chains group too).
+// follow-up without a session joins its parent follow-up's thread (so Ask chains group too), or
+// the auto thread it was asked on. An auto turn (the session as the watcher started it) is the
+// oldest turn of its thread.
 function fuThreads(items) {
   const byId = new Map(items.map(f => [f.id, f])), threads = new Map();
   const tid = (f, depth) => {
     if (f.session) return 's:' + f.session;
+    if (String(f.source_key || '').startsWith('s:')) return f.source_key;
     const p = depth < 50 && parentOf(f, byId);  // the server only links to older ones; 50 guards a bad store
     return p ? tid(p, depth + 1) : 'r:' + f.id;
   };
@@ -2248,6 +2488,7 @@ function fuThreads(items) {
     if (!threads.has(t)) threads.set(t, []);
     threads.get(t).push(f);
   }
+  for (const t of threads.values()) t.sort((a, b) => (a.mode === 'auto') - (b.mode === 'auto'));
   return {byId, threads: [...threads.values()]};
 }
 // What Slack context went along with a follow-up, as one line ('' when nothing is known yet).
@@ -2267,54 +2508,85 @@ function fuTurn(f, head, mixed, ctx) {
     f.status === 'failed' && f.message ? el('p', {class: 'extra err'}, f.message) : null,
     f.answer ? el('div', {class: 'reply'}, ...markdown(f.answer)) : null);
 }
+// The auto turn: what the sessions hook knows of the session. report: show its final report (not
+// when a later turn of the thread already shows the same text).
+function autoTurn(f, head, report) {
+  return el('div', {class: 'turn', id: 'fup-' + f.id},
+    head ? el('p', {class: 'extra num line'}, stamp(f.at), statusWord(f), chip('t-auto', 'Auto')) : null,
+    el('p', {class: 'q quiet'}, 'Started by the watcher: ' + sessLabel(f.auto_kind) + ' session'),
+    f.answer ? (report ? el('div', {class: 'reply'}, ...markdown(f.answer)) : null)
+      : el('p', {class: 'extra'}, f.running ? 'Running. Its final report shows here when it ends.'
+        : f.status === 'unknown' ? 'No status: the sessions hook does not list this session.'
+        : 'No final report found for this session.'));
+}
+// "From" parts of one source. "Bob, #dev" (a notification): avatar, name, channel pill;
+// "bot reply, Fri 6 Nov 10:20": pill, date
+function fromOf(key, label) {
+  const cut = label.lastIndexOf(', '), src = text => linkTo(key, text, 'Go to the source: ' + label);
+  return label.startsWith('bot reply') ? [pill('t-mute', 'Bot reply'), src(label.slice(11) || label)]
+    : cut > 0 && !label.startsWith('follow-up: ')
+      ? [avatar(label.slice(0, cut)), src(label.slice(0, cut)), chanPill(label.slice(cut + 2))]
+      : [src(label)];
+}
 function fuThread(turns, byId) {
   const newest = turns[0], oldest = turns[turns.length - 1];
   // panel state hangs on the oldest turn's id: it never changes while the thread grows
   const c = controls('f' + oldest.id, turns, 'follow-up thread, ' + when(newest.at), MARKED, [newest.key]);
-  const root = rootOf(oldest, byId);
-  const ask = turns.some(f => f.mode === 'ask'), agentTurn = turns.some(f => f.mode !== 'ask');
+  const root = rootOf(oldest, byId), auto = turns.find(f => f.mode === 'auto'), many = turns.length > 1;
+  const ask = turns.some(f => f.mode === 'ask'), agentTurn = turns.some(f => f.mode === 'agent');
+  const mixed = ask && agentTurn || !!auto && many;
   const session = (turns.find(f => f.session) || {}).session, resume = (turns.find(f => f.resume) || {}).resume;
-  const ctxs = [...new Set(turns.map(ctxOf))], many = turns.length > 1;
-  const label = root.source_label || 'its source', cut = label.lastIndexOf(', ');
-  const src = text => linkTo(root.source_key, text, 'Go to the source: ' + label);
-  // "Bob, #dev" (a notification): avatar, name, channel pill; "bot reply, Fri 6 Nov 10:20": pill, date
-  const from = label.startsWith('bot reply') ? [pill('t-mute', 'Bot reply'), src(label.slice(11) || label)]
-    : cut > 0 && !label.startsWith('follow-up: ')
-      ? [avatar(label.slice(0, cut)), src(label.slice(0, cut)), chanPill(label.slice(cut + 2))]
-      : [src(label)];
+  const ctxs = [...new Set(turns.filter(f => f !== auto).map(ctxOf))];
+  // every notification and bot reply that names the session of an auto thread
+  const from = root === auto ? auto.sources.flatMap((k, i) => fromOf(k, auto.source_labels[i] || 'its source'))
+    : fromOf(root.source_key, root.source_label || 'its source');
   return el('article', {class: 'run' + (isDone(turns) ? ' done' : ''), id: 'fth-' + oldest.id},
     el('div', {class: 'run-head'}, c.tick,
-      chip(ask && agentTurn ? 't-mute' : ask ? 't-info' : 't-follow', ask && agentTurn ? 'Mixed' : ask ? 'Ask' : 'Agent'),
+      auto ? chip('t-auto', 'Auto')
+        : chip(ask && agentTurn ? 't-mute' : ask ? 't-info' : 't-follow', ask && agentTurn ? 'Mixed' : ask ? 'Ask' : 'Agent'),
+      auto ? el('span', {class: 'quiet'}, sessLabel(auto.auto_kind)) : null,
       el('span', {class: 'who num'}, stamp(newest.at)),
       statusWord({running: turns.some(f => f.running), status: newest.status}),
       turns.length > 1 ? el('span', {class: 'quiet num'}, turns.length + ' turns') : null, c.more),
     el('p', {class: 'extra from line'}, 'From', ...from,
       ctxs.length === 1 && ctxs[0] ? el('span', null, '\u00b7 ' + ctxs[0]) : null),
+    auto && (auto.targets.length || auto.runs) ? el('p', {class: 'extra line'},
+      ...auto.targets.map(t => pill('t-mute', t)),
+      auto.runs ? el('span', {class: 'num'}, plural(auto.runs, 'run')) : null) : null,
     session && !resume ? el('p', {class: 'extra'}, 'Session ', el('span', {class: 'mono'}, session)) : null,
     resume ? resumeLine(resume) : null,
-    ...[...turns].reverse().map(f => fuTurn(f, many, ask && agentTurn, ctxs.length > 1)),
+    ...[...turns].reverse().map(f => f === auto
+      ? autoTurn(f, many, !turns.some(x => x !== auto && x.answer === auto.answer))
+      : fuTurn(f, many, mixed, ctxs.length > 1)),
     c.panel);
+}
+// The Follow-ups filters (keys of F.followups) that hide a thread.
+function hiddenBy(t, f) {
+  const since = f.scope === 'today' ? midnight() : f.scope === '7d' ? Date.now() - 7 * 86400000 : 0, out = [];
+  if (f.hidedone && isDone(t)) out.push('hidedone');
+  if (since && !t.some(x => Date.parse(x.at) >= since)) out.push('scope');
+  if (f.running && !t.some(x => x.running)) out.push('running');
+  if (f.agent && !t.some(x => x.mode !== 'ask')) out.push('agent');
+  return out;
 }
 function paintFollowups() {
   if (!followData) return;
-  const all = followData.items, f = F.followups, {byId, threads} = fuThreads(all);
-  const since = f.scope === 'today' ? midnight() : f.scope === '7d' ? Date.now() - 7 * 86400000 : 0;
-  const list = threads.filter(t => !(f.hidedone && isDone(t)) && (!since || t.some(x => Date.parse(x.at) >= since))
-    && (!f.running || t.some(x => x.running)) && (!f.agent || t.some(x => x.mode !== 'ask')));
+  const all = followData.items, f = F.followups, {byId, threads} = fuThreads(all), note = followData.note;
+  const list = threads.filter(t => !hiddenBy(t, f).length);
   const open = threads.filter(t => !isDone(t)).length;
   count('followups', open, open && 't-follow');
   result('followups', list.length, threads.length);
-  keepFocus('followups', () => paint('followups', JSON.stringify([all, f, midnight(), agent, asker, [...openPanels], [...busy]]),
-    () => list.length ? list.map(t => fuThread(t, byId))
-      : noMatch('followups', 'No follow-ups yet. "Follow up" on a notification or a bot reply starts one.')));
+  keepFocus('followups', () => paint('followups', JSON.stringify([all, note, f, midnight(), agent, asker, [...openPanels], [...busy]]),
+    () => [note ? el('p', {class: 'note err', role: 'status'}, note) : null, ...(list.length ? list.map(t => fuThread(t, byId))
+      : [noMatch('followups', 'No follow-ups yet. "Follow up" on a notification or a bot reply starts one.')])].filter(Boolean)));
 }
 async function loadFollowups(force) {
   // the timed refresh never rebuilds a list under a follow-up being typed
   if (!force && document.activeElement && document.activeElement.matches('textarea')) return;
   try {
     const d = await api('/api/followups');
-    for (const f of d.items) {  // a follow-up is ticked like any row: key "f:<id>"
-      f.key = 'f:' + f.id;
+    for (const f of d.items) {  // ticked like any row: key "f:<id>"; an auto thread's id is its key ("s:<session id>")
+      f.key = f.mode === 'auto' ? f.id : 'f:' + f.id;
       f.triage = {done: !!f.done, done_at: f.done_at};
     }
     followData = d;
@@ -2388,7 +2660,12 @@ TABS.forEach((t, i) => {
     show(TABS[(to + TABS.length) % TABS.length], true);
   });
 });
-addEventListener('hashchange', () => show(location.hash.slice(1)));
+// "#followups/s:<session id>" is the deep link of that session's thread; else the hash names a tab
+function route(fallback) {
+  const hash = location.hash.slice(1), cut = hash.indexOf('/');
+  return cut > 0 && hash.slice(cut + 1).startsWith('s:') ? jumpTo(hash.slice(cut + 1)) : show(hash || fallback);
+}
+addEventListener('hashchange', () => route());
 
 // --- filter bar: one per tab, built from BARS. scopes: the segmented time scope [value, label]
 // and `scope` its default; toggles: [key, label, tone]; apply(key): what a change has to redo.
@@ -2589,10 +2866,11 @@ addEventListener('keydown', e => {
 addEventListener('resize', fit);
 
 loadStatus();
-show(location.hash.slice(1) || saved.tab);  // the hash wins; filters are already applied
+route(saved.tab);  // the hash wins; filters are already applied
 for (const t of TABS) if (t !== tab) LOAD[t]();  // once, for the tab counts
 setInterval(() => { loadStatus(); LOAD[tab](); if (tab !== 'followups') loadFollowups(); }, 30000);  // never the live fetch
-setInterval(() => { if (followData && followData.items.some(f => f.running)) loadFollowups(); }, 3000);
+// ponytail: auto threads are left out, a session can run for an hour; the 30 s refresh shows its end
+setInterval(() => { if (followData && followData.items.some(f => f.running && f.mode !== 'auto')) loadFollowups(); }, 3000);
 </script>
 </body>
 </html>
