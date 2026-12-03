@@ -11,6 +11,7 @@ import io
 import json
 import os
 import shlex
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -94,7 +95,7 @@ class Base(unittest.TestCase):
         self.bin = self.fake_hermes("ok", 0)
         env = mock.patch.dict(os.environ, {
             "HERMES_HOME": str(self.home), "HERMES_BIN": str(self.bin),
-            "HERMES_DOTENV": str(self.home / ".env"),
+            "HERMES_DOTENV": str(self.home / ".env"), "SLACK_DASHBOARD_RETENTION_DAYS": "0",
             "SLACK_REVIEW_STATE": str(self.home / "scripts" / "review.json")})
         env.start()
         self.addCleanup(env.stop)
@@ -203,7 +204,9 @@ class JobsTest(Base):
 
     def test_status_shape(self):
         st = dash.status()
-        self.assertEqual(sorted(st), ["ask_agent", "followup_agent", "jobs", "now"])
+        self.assertEqual(sorted(st), ["ask_agent", "followup_agent", "jobs", "now", "retention"])
+        self.assertEqual(sorted(st["retention"]),
+                         ["days", "error", "followups_deleted", "last_run", "sessions_deleted"])
         datetime.fromisoformat(st["now"])
         j = st["jobs"][1]
         self.assertEqual({k: j[k] for k in ("id", "name", "enabled", "state", "schedule", "paused_at")},
@@ -717,14 +720,14 @@ class TriageTest(TriageBase):
         self.assertEqual(victim.read_text(), "keep me")
         self.assertFalse(self.store.is_symlink())
 
-    def test_prune_old_done_items_on_save(self):
+    def test_retention_off_keeps_old_entries(self):
         ago = lambda d: (datetime.now().astimezone() - timedelta(days=d)).isoformat()  # noqa: E731
         item = lambda done, d: {"done": done, "done_at": None, "note": "", "followup": False,  # noqa: E731
                                 "updated_at": ago(d), "runs": []}
         self.store.write_text(json.dumps({"version": 1, "items": {
-            "old-done": item(True, 61), "new-done": item(True, 59), "old-open": item(False, 400)}}))
-        dash.set_triage(P1, followup=True)
-        self.assertEqual(sorted(dash.load_triage()), sorted(["new-done", "old-open", P1]))
+            "old-done": item(True, 61), "old-open": item(False, 400)}}))
+        dash.set_triage(P1, followup=True)  # SLACK_DASHBOARD_RETENTION_DAYS=0 in Base: no age rule
+        self.assertEqual(sorted(dash.load_triage()), sorted(["old-done", "old-open", P1]))
 
     def test_rejects_bad_input(self):
         for kw in ({"done": "yes"}, {"done": 1}, {"note": 5}, {"followup": "1"}, {},
@@ -808,6 +811,121 @@ class StoreTest(TriageBase):
             self.store.write_text(json.dumps({"version": 1, "items": {}, "followups": odd}))
             self.assertEqual(dash.load_store(), ({}, {}))
             self.assertEqual(dash.followups(), {"items": [], "open": 0})
+
+
+class RetentionTest(TriageBase):
+    def setUp(self):
+        super().setUp()
+        os.environ["SLACK_DASHBOARD_RETENTION_DAYS"] = "14"
+        state = mock.patch.dict(dash.RETENTION, clear=False)
+        state.start()
+        self.addCleanup(state.stop)
+        self.argvs = []
+
+    def runner(self, out="Pruned 2 session(s).\n", code=0):
+        def run(argv, **kw):
+            self.assertEqual(kw.get("timeout"), 120)
+            self.assertFalse(kw.get("shell"))
+            self.argvs.append(argv)
+            return subprocess.CompletedProcess(argv, code, out, "")
+        return run
+
+    def argv(self, name, days=14):
+        return [str(self.bin), "sessions", "prune", "--older-than", f"{days}d", "--source", "cron",
+                "--title", f"{name} \u00b7 ", "--yes"]
+
+    def test_days_from_env(self):
+        for raw, want in (("14", 14), ("0", 0), ("3", 3), ("x", 14), ("-2", 14), ("", 14)):
+            os.environ["SLACK_DASHBOARD_RETENTION_DAYS"] = raw
+            self.assertEqual(dash.retention_days(), want, raw)
+        del os.environ["SLACK_DASHBOARD_RETENTION_DAYS"]
+        self.assertEqual(dash.retention_days(), 14)
+
+    def test_nothing_older_than_retention_is_returned(self):
+        os.environ["SLACK_DASHBOARD_RETENTION_DAYS"] = "5"  # session "old" is 10 days old
+        self.assertEqual([i["session_id"] for i in dash.replies(DIGEST)["items"]], ["s1", "s2"])
+        self.assertEqual([m["permalink"] for m in dash.mentions(DIGEST, hours=336)["items"]], [P2, P1])
+        os.environ["SLACK_DASHBOARD_RETENTION_DAYS"] = "14"
+        self.assertEqual(len(dash.replies(DIGEST, hours=336)["items"]), 3)
+
+    def write_old_store(self):
+        ago = lambda d: (datetime.now().astimezone() - timedelta(days=d)).isoformat()  # noqa: E731
+        entry = lambda d: {"done": False, "done_at": None, "note": "", "updated_at": ago(d)}  # noqa: E731
+        fu = lambda fid, at, upd: {"id": fid, "source_key": P2, "mode": "ask", "question": "q",  # noqa: E731
+                                   "status": "answered", "at": ago(at), "updated_at": ago(upd)}
+        old, revived, new = "a" * 12, "b" * 12, "c" * 12
+        self.store.write_text(json.dumps({"version": 1, "items": {
+            "old-open": entry(15), "run:s9": entry(20), "s:" + "d" * 12: entry(30), "fresh": entry(13)},
+            "followups": {old: fu(old, 20, 15), revived: fu(revived, 20, 1), new: fu(new, 1, 1)}}))
+        for fid in (old, revived):
+            (self.files / fid).mkdir(parents=True)
+        return old, revived, new
+
+    def test_store_drops_what_retention_outlived(self):
+        old, revived, new = self.write_old_store()
+        self.assertEqual([f["id"] for f in dash.followups()["items"]], [new, revived])  # before any save
+        dash.set_triage(P1, done=True)
+        items, fus = dash.load_store()
+        self.assertEqual(sorted(items), sorted(["fresh", P1]))
+        self.assertEqual(sorted(fus), [revived, new])
+        self.assertFalse((self.files / old).exists())  # its downloaded images go with it
+        self.assertTrue((self.files / revived).exists())
+
+    def test_prune_sessions_of_watched_jobs_only(self):
+        self.assertEqual(dash.prune_sessions(14, run=self.runner()), (6, None))
+        self.assertEqual(self.argvs, [self.argv(n) for n in
+                                      ("slack-mention-digest", "my-alerts", "slack-mention-extra")])
+        self.argvs.clear()
+        self.assertEqual(dash.prune_sessions(3, ids=["zzz000"], run=self.runner("No sessions match.")), (0, None))
+        self.assertEqual(self.argvs, [self.argv("daily-report", 3)])  # --job override: that job only
+        self.argvs.clear()
+        self.assertEqual(dash.prune_sessions(0, run=self.runner()), (0, None))
+        self.assertEqual(self.argvs, [])
+
+    def test_prune_sessions_errors(self):
+        n, err = dash.prune_sessions(14, run=self.runner("Error: locked", 1))
+        self.assertEqual((n, len(self.argvs)), (0, 3))  # one failing job does not stop the others
+        self.assertIn("slack-mention-digest: Error: locked", err)
+
+        def boom(argv, **kw):
+            raise subprocess.TimeoutExpired(argv, 120)
+        n, err = dash.prune_sessions(14, ids=[DIGEST], run=boom)
+        self.assertEqual(n, 0)
+        self.assertIn("slack-mention-digest: ", err)
+
+    def test_run_retention_reports(self):
+        self.write_old_store()
+        r = dash.run_retention(run=self.runner())
+        self.assertEqual({k: r[k] for k in ("days", "sessions_deleted", "followups_deleted", "error")},
+                         {"days": 14, "sessions_deleted": 6, "followups_deleted": 1, "error": None})
+        datetime.fromisoformat(r["last_run"])
+        self.assertEqual(dash.status()["retention"], r)
+        self.assertEqual(sorted(dash.load_store()[1]), ["b" * 12, "c" * 12])
+
+    def test_run_retention_off_or_no_store_writes_nothing(self):
+        r = dash.run_retention(run=self.runner())
+        self.assertEqual((r["followups_deleted"], self.store.exists()), (0, False))
+        os.environ["SLACK_DASHBOARD_RETENTION_DAYS"] = "0"
+        self.argvs.clear()
+        self.write_old_store()
+        before = self.store.read_text()
+        r = dash.run_retention(run=self.runner())
+        self.assertEqual((r["days"], r["sessions_deleted"], r["followups_deleted"], self.argvs), (0, 0, 0, []))
+        self.assertEqual(self.store.read_text(), before)
+
+    def test_retention_thread_runs_at_start(self):
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+        t = dash.start_retention(stop, run=self.runner())
+        for _ in range(100):
+            if dash.RETENTION.get("last_run"):
+                break
+            time.sleep(0.05)
+        self.assertTrue(t.daemon)
+        self.assertEqual(dash.RETENTION["sessions_deleted"], 6)
+        stop.set()
+        t.join(5)
+        self.assertFalse(t.is_alive())
 
 
 class FollowupTest(TriageBase):
@@ -1348,16 +1466,17 @@ class TriageHttpTest(TriageBase, HttpBase):
     def test_page_has_the_filter_bar_and_the_colour_tokens(self):
         page = self.req("GET", "/")[2]
         for want in ("role: 'radiogroup'", "role: 'radio'", "'aria-checked'", "'aria-pressed'",  # segmented, toggles
-                     "'Today'", "'24 h'", "'7 days'", "'30 days'", "'All'",
+                     "['24h', '24h'], ['3d', '3d'], ['7d', '7d'], ['2w', '2w']",
+                     "scopes: SCOPES, scope: '24h'", "'in the last ' + SPAN[F[name].scope]",
                      "'Asks you only'", "'Hide done'", "'Show silent'", "'Has follow-up'", "'Running only'",
                      "'Agent only'", "'Errors only'", "'Clear all'", "'Remove filter: '", "'Filters ('",
                      "'Search sender, source or text'", "'Search replies and mentions'", "e.key !== '/'",
                      'id="filters-notifications"', 'id="filters-replies"', 'id="filters-followups"',
                      'id="filters-activity"', "position: sticky", "' of '", "'Nothing matches '",
-                     # storage: v2 per tab, v1 (Window + Today only) migrated
+                     # storage: v2 per tab, v1 (Window + Today only) migrated; old scopes mapped
                      "localStorage.setItem('smw-filters'", "{v: 2, tab, ...F}", "s.v === 1 ? migrate(s)",
-                     "s.today === true ? 'today'", "{1: '24h', 24: '24h', 168: '7d', 720: '30d'}[s.win]",
-                     "'&hours=' + hoursOf(F.replies.scope)",
+                     "f.scope = scopeOf(got.scope)", "'&hours=' + hoursOf(F.replies.scope)",
+                     "'Keeps ' + plural(r.days, 'day')",
                      # colour: every role has an ink and a tint; chips, pills, avatars
                      "--ask:", "--follow:", "--ok:", "--err:", "--info:", "--accent-t:", "--ask-t:",
                      "--follow-t:", "--ok-t:", "--err-t:", "--info-t:", "--mute-t:", "--follow-fill:",
@@ -1365,12 +1484,27 @@ class TriageHttpTest(TriageBase, HttpBase):
                      "'aria-hidden': 'true'}, initials", "'primary agent'", "createElementNS"):
             self.assertIn(want, page)
         for gone in ('id="win"', "Today only", "smw-today", "Reset filters", "Show silent runs", "<select",
+                     "'Today'", "'30 days'", "'All'", "isToday", "time scope.",
                      "--hold"):
             self.assertNotIn(gone, page)
         self.assertNotRegex(page, r"#000\b|#fff\b|gradient\(|backdrop-filter")
         code, _, raw = self.req("GET", "/api/replies?hours=1.5")
         self.assertEqual((code, [i["session_id"] for i in json.loads(raw)["items"]]), (200, ["s1"]))
         self.assertEqual(self.req("GET", "/api/replies?hours=0")[0], 400)
+        for h in (24, 72, 168, 336):
+            self.assertEqual(self.req("GET", f"/api/mentions?hours={h}")[0], 200)
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_saved_scopes_migrate(self):
+        page = self.req("GET", "/")[2]
+        start = page.index("const HOURS = ")
+        src = page[start:page.index("\n}\n", page.index("function scopeOf")) + 3]
+        cases = {"24h": "24h", "3d": "3d", "2w": "2w", "today": "24h", "30d": "2w", "all": "2w",
+                 "7 days": "7d", "720h": "2w", "1h": "24h", "2 weeks": "2w", "4d": "3d",
+                 "constructor": "2w", "": "2w"}
+        js = src + f"console.log(JSON.stringify({json.dumps(list(cases))}.map(scopeOf)))"
+        out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
+        self.assertEqual(json.loads(out.stdout), list(cases.values()), out.stderr)
 
 
 # --- sessions named in notifications / bot replies: row chips and auto threads -------------------

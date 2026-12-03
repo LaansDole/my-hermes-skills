@@ -49,7 +49,8 @@ HOSTS = ("127.0.0.1", "localhost")
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # ids end up in a file name and a bash script
 HEAD = re.compile(r"### Mention \d+ -- (.*) -- from (.*) at (\w{3} \d{4}-\d\d-\d\d \d\d:\d\d)$")
 MAX_HOURS = 24 * 90
-NOTE_MAX, DONE_DAYS, HOOK_TIMEOUT, ASK_TIMEOUT = 4000, 60, 90, 180  # chars, days, seconds, seconds
+NOTE_MAX, HOOK_TIMEOUT, ASK_TIMEOUT = 4000, 90, 180  # chars, seconds, seconds
+RETENTION_DAYS, RETENTION_EVERY, PRUNE_TIMEOUT = 14, 6 * 3600, 120  # days, seconds, seconds
 FOLLOWUPS_MAX, ANSWER_MAX, STALE = 300, 20000, 900  # follow-ups kept, chars, seconds "running"
 THREADS_MAX, MSGS_MAX, CONTEXT_MAX = 5, 30, 12000  # Slack context of one follow-up
 IMAGES_MAX, IMAGE_BYTES = 6, 10 * 2 ** 20
@@ -194,6 +195,7 @@ def status(ids=None):
     return {"jobs": [job_status(j, jobs) for j in watched_jobs(jobs, ids)],
             "followup_agent": followup_agent(),
             "ask_agent": ask_agent(),
+            "retention": {**RETENTION, "days": retention_days()},
             "now": _now()}
 
 
@@ -281,8 +283,23 @@ def parse_mentions(text):
     return out
 
 
+def retention_days():
+    """SLACK_DASHBOARD_RETENTION_DAYS: days of notifications, bot replies and follow-ups kept;
+    0 = off. Unset or not a whole number >= 0: the default."""
+    raw = str(cfg("SLACK_DASHBOARD_RETENTION_DAYS") or "").strip()
+    return int(raw) if raw.isdigit() else RETENTION_DAYS
+
+
+def retention_cutoff():
+    """Epoch seconds before which nothing is shown or kept, 0 when retention is off."""
+    days = retention_days()
+    return time.time() - days * 86400 if days else 0
+
+
 def _runs(job_id, ids, since=0):
-    """Cron sessions that woke the LLM for the picked job(s), newest first."""
+    """Cron sessions that woke the LLM for the picked job(s), newest first; never older than the
+    retention window."""
+    since = max(since, retention_cutoff())
     prefixes = tuple(f"{j['name']} \u00b7 " for j in _pick(job_id, ids) if j.get("name"))
     out = []
     with _db("state.db") as c:
@@ -410,21 +427,33 @@ def files_dir():
     return home() / "cache" / "slack-followup-files"
 
 
+def newest(e):
+    """Epoch seconds of the latest activity on a triage entry or follow-up, None if undated."""
+    stamps = []
+    for k in ("at", "updated_at", "done_at"):
+        try:
+            stamps.append(datetime.fromisoformat(e[k]).timestamp())
+        except (KeyError, TypeError, ValueError):
+            pass
+    return max(stamps, default=None)
+
+
 def save_store(items, fus):
-    """Atomic (temp file + os.replace), mode 600, never through a symlink. Drops done items
-    that were not touched for DONE_DAYS and all but the FOLLOWUPS_MAX newest follow-ups (with
-    their downloaded images)."""
-    cutoff = time.time() - DONE_DAYS * 86400
+    """Atomic (temp file + os.replace), mode 600, never through a symlink. Drops entries and
+    follow-ups with no activity inside the retention window and all but the FOLLOWUPS_MAX newest
+    follow-ups; a dropped follow-up's downloaded images go with it. Returns how many follow-ups
+    were dropped."""
+    cutoff = retention_cutoff()
 
     def keep(e):
-        try:
-            return not e.get("done") or datetime.fromisoformat(e["updated_at"]).timestamp() >= cutoff
-        except (KeyError, TypeError, ValueError):
-            return True
+        t = newest(e)
+        return t is None or t >= cutoff
 
-    newest = sorted(fus, key=lambda fid: str(fus[fid].get("at")), reverse=True)
-    for fid in newest[FOLLOWUPS_MAX:]:
-        if FID.fullmatch(fid):
+    newest_first = sorted((fid for fid in fus if keep(fus[fid])),
+                          key=lambda fid: str(fus[fid].get("at")), reverse=True)
+    kept = set(newest_first[:FOLLOWUPS_MAX])
+    for fid in fus:
+        if fid not in kept and FID.fullmatch(fid):
             shutil.rmtree(files_dir() / fid, ignore_errors=True)
     path = triage_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -433,8 +462,9 @@ def save_store(items, fus):
     with os.fdopen(fd, "w") as f:
         os.fchmod(fd, 0o600)
         json.dump({"version": 1, "items": {k: e for k, e in items.items() if keep(e)},
-                   "followups": {fid: fus[fid] for fid in newest[:FOLLOWUPS_MAX]}}, f, indent=1)
+                   "followups": {fid: fus[fid] for fid in newest_first[:FOLLOWUPS_MAX]}}, f, indent=1)
     os.replace(tmp, path)
+    return len(fus) - len(kept)
 
 
 def _edit(change):
@@ -1054,8 +1084,11 @@ def followups(ids=None):
     mine = [{**f, "kind": "followup", "running": f.get("status") == "running" or (
         f.get("mode") == "agent" and f.get("status") == "started" and _alive(f.get("pid")))}
         for f in fus.values()]
-    # reversed first: two follow-ups in the same second keep the later one on top (stable sort)
-    items = sorted(reversed(mine + autos), key=lambda f: str(f.get("at")), reverse=True)
+    # reversed first: two follow-ups in the same second keep the later one on top (stable sort);
+    # nothing with its newest activity before the retention window, saved or not
+    cutoff = retention_cutoff()
+    items = sorted((f for f in reversed(mine + autos) if (newest(f) or cutoff) >= cutoff),
+                   key=lambda f: str(f.get("at")), reverse=True)
     return {"items": items, "open": sum(not f.get("done") for f in items),
             **({"note": note} if note else {})}
 
@@ -1222,6 +1255,72 @@ def control(job_id, action, until=None, ids=None):
     return {"ok": ok, "message": message, "status": fresh}
 
 
+# --- retention: nothing older than SLACK_DASHBOARD_RETENTION_DAYS is shown or kept --------------
+
+RETENTION = {"last_run": None, "sessions_deleted": None, "followups_deleted": None, "error": None}
+PRUNED = re.compile(r"Pruned (\d+) session")
+
+
+def prune_sessions(days, ids=None, run=None):
+    """Delete the watched jobs' cron sessions older than `days` through the Hermes CLI (the
+    dashboard itself opens state.db read-only): one `hermes sessions prune` per watched job name,
+    argv list, no shell. The title filter is "<job name> · ", the prefix Hermes gives a cron
+    session, so no other job matches. `run` replaces subprocess.run (tests). Returns (sessions
+    deleted, None or the errors); one failing job does not stop the others."""
+    deleted, errors = 0, []
+    names = dict.fromkeys(str(j["name"]) for j in watched_jobs(load_jobs(), ids) if j.get("name"))
+    for name in names if days else ():
+        argv = [hermes_bin(), "sessions", "prune", "--older-than", f"{days}d", "--source", "cron",
+                "--title", f"{name} \u00b7 ", "--yes"]
+        try:
+            r = (run or subprocess.run)(argv, capture_output=True, text=True, timeout=PRUNE_TIMEOUT)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            errors.append(f"{name}: {e}")
+            continue
+        out = f"{r.stdout or ''}{r.stderr or ''}".strip()
+        m = PRUNED.search(out)
+        if r.returncode == 0 and (m or out.startswith("No sessions match")):
+            deleted += int(m.group(1)) if m else 0
+        else:
+            errors.append(f"{name}: {out[:300] or f'exit {r.returncode}'}")
+    return deleted, "; ".join(errors) or None
+
+
+def run_retention(ids=None, run=None):
+    """One clean-up: the watched jobs' old sessions, then the triage store (only when it exists).
+    Records the result in RETENTION (shown by /api/status) and the dashboard log."""
+    days, sessions, dropped, error = retention_days(), 0, 0, None
+    if days:
+        sessions, error = prune_sessions(days, ids, run)
+        try:
+            with TRIAGE_LOCK:
+                if triage_path().exists():
+                    dropped = save_store(*load_store())
+        except OSError as e:
+            error = "; ".join(filter(None, [error, f"triage store: {e}"]))
+    RETENTION.update(last_run=_now(), sessions_deleted=sessions, followups_deleted=dropped, error=error)
+    print(f"retention ({days or 'off'} days): {sessions} sessions and {dropped} follow-ups deleted"
+          + (f"; error: {error}" if error else ""), flush=True)
+    return {**RETENTION, "days": days}
+
+
+def start_retention(stop, ids=None, run=None):
+    """run_retention now and then every RETENTION_EVERY seconds until `stop` is set, in a daemon
+    thread: the page never waits on it."""
+    def loop():
+        while True:
+            try:
+                run_retention(ids, run)
+            except Exception as e:  # the next round still runs
+                RETENTION.update(last_run=_now(), error=f"{type(e).__name__}: {e}")
+                print(f"retention failed: {RETENTION['error']}", flush=True)
+            if stop.wait(RETENTION_EVERY):
+                return
+    t = threading.Thread(target=loop, name="retention", daemon=True)
+    t.start()
+    return t
+
+
 # --- HTTP --------------------------------------------------------------------------------------
 
 def _int(q, name, default, lo, hi):
@@ -1383,6 +1482,7 @@ def main(argv=None):
         sys.stdout.write(check(args.job))
         return 0
     srv = make_server(args.port, args.job)
+    start_retention(threading.Event(), args.job)
     url = f"http://{args.host}:{srv.server_address[1]}"
     print(f"slack-mention dashboard: {url}", flush=True)
     if args.open:
@@ -1822,7 +1922,6 @@ let tab = 'notifications', replyLimit = 50;
 // The filters of every tab (F) are kept across reloads in localStorage "smw-filters": see the
 // filter bar near the end of the script.
 const midnight = () => new Date().setHours(0, 0, 0, 0);  // the browser's local day
-const isToday = v => (v instanceof Date ? +v : Date.parse(v)) >= midnight();
 // Triage state that must survive a repaint and the 30 s refresh: open follow-up panels and mention
 // texts shown in full (by DOM id: a mention shows on both tabs), textarea drafts, sources with the
 // thread box unticked and sources with a follow-up being sent (by triage key), open folds; uids
@@ -2024,7 +2123,12 @@ async function loadStatus(force) {
     if (JSON.stringify([a, q]) !== JSON.stringify([agent, asker])) { agent = a; asker = q; repaint(); }
     paint('jobs', JSON.stringify(s.jobs), () => s.jobs.length ? s.jobs.map(jobRow) : empty(
       'No slack-mention cron job found. Create one (see SKILL.md) or start the dashboard with --job <id>.'));
-    $('updated').textContent = 'Page refreshed ' + HM.format(new Date());
+    const r = s.retention || {days: 0};  // the server's clean-up: "Keeps 14 days", its last run on hover
+    $('updated').textContent = (r.days ? 'Keeps ' + plural(r.days, 'day') + ' \u00b7 ' : '')
+      + 'Page refreshed ' + HM.format(new Date());
+    $('updated').title = !r.days ? '' : !r.last_run ? 'Clean-up of older items has not run yet'
+      : 'Last clean-up ' + when(r.last_run) + (r.error ? ', failed: ' + r.error : ': '
+        + plural(r.sessions_deleted, 'session') + ' and ' + plural(r.followups_deleted, 'follow-up') + ' deleted');
   } catch (e) {
     fail('jobs', 'bot status', e);
     $('updated').textContent = 'Page refresh failed ' + HM.format(new Date());
@@ -2321,7 +2425,7 @@ function mentionGroups(items) {
   const bare = rest.filter(g => g[0].text === '(no comment)'), other = rest.filter(g => g[0].text !== '(no comment)');
   const out = follow.length ? [head('Follow up', follow, 't-follow'), ...follow.map(row)] : [];
   out.push(head('Asks you', ask, 't-ask'));
-  out.push(...(ask.length ? ask.map(g => mentionRow(g, 'n', true)) : [empty('Nothing is asking you in this time scope.')]));
+  out.push(...(ask.length ? ask.map(g => mentionRow(g, 'n', true)) : [empty('Nothing is asking you ' + inScope('notifications') + '.')]));
   if (rest.length) out.push(head('Everything else', rest), ...other.map(row));
   if (bare.length) {
     const n = sum(bare);
@@ -2333,14 +2437,13 @@ function mentionGroups(items) {
 function paintMentions() {
   if (!mentionItems) return;
   const f = F.notifications, q = f.q.trim().toLowerCase();
-  const scoped = f.scope === 'today' ? mentionItems.filter(m => { const d = atDate(m.at); return d && isToday(d); }) : mentionItems;
-  count('notifications', scoped.length, collapse(scoped).some(g => !isDone(g) && asksYou(g)) && 't-ask');
-  const items = scoped.filter(m => (!q || [m.sender, m.channel, m.text].join('\n').toLowerCase().includes(q))
+  count('notifications', mentionItems.length, collapse(mentionItems).some(g => !isDone(g) && asksYou(g)) && 't-ask');
+  const items = mentionItems.filter(m => (!q || [m.sender, m.channel, m.text].join('\n').toLowerCase().includes(q))
     && (!f.asks || asksYou([m])) && !(f.hidedone && tri(m).done));
-  result('notifications', items.length, scoped.length);
+  result('notifications', items.length, mentionItems.length);
   keepFocus('mentions', () => paint('mentions', JSON.stringify([items, f, midnight(), agent, asker, followData, [...openPanels], [...busy]]),
     () => items.length ? mentionGroups(items) : noMatch('notifications',
-      'No mentions reached the bot in this time scope. "Fetch live from Slack" asks Slack directly.')));
+      'No mentions reached the bot ' + inScope('notifications') + '. "Fetch live from Slack" asks Slack directly.')));
 }
 async function loadMentions(force) {
   // the timed refresh never rebuilds the list under a note being typed
@@ -2445,9 +2548,9 @@ function paintReplies() {
     () => { replyLimit = Math.min(500, replyLimit + 50); loadReplies(true); }]);
   keepFocus('replies', () => paint('replies', JSON.stringify([d, f, midnight(), agent, asker, followData, [...openPanels], [...busy]]),
     () => items.length ? items.map(runCard)
-      : d.items.length && !activeOf('replies').length ? empty('Only silent runs in this time scope ('
+      : d.items.length && !activeOf('replies').length ? empty('Only silent runs ' + inScope('replies') + ' ('
         + d.items.length + '): the bot had nothing to say. "Show silent" lists them.')
-      : noMatch('replies', 'The bot has not replied in this time scope: no cron run has woken the model.')));
+      : noMatch('replies', 'The bot has not replied ' + inScope('replies') + ': no cron run has woken the model.')));
 }
 async function loadReplies(force) {
   // the timed refresh never rebuilds the list under a note being typed
@@ -2562,9 +2665,9 @@ function fuThread(turns, byId) {
 }
 // The Follow-ups filters (keys of F.followups) that hide a thread.
 function hiddenBy(t, f) {
-  const since = f.scope === 'today' ? midnight() : f.scope === '7d' ? Date.now() - 7 * 86400000 : 0, out = [];
+  const since = Date.now() - hoursOf(f.scope) * 3600000, out = [];
   if (f.hidedone && isDone(t)) out.push('hidedone');
-  if (since && !t.some(x => Date.parse(x.at) >= since)) out.push('scope');
+  if (!t.some(x => Date.parse(x.at) >= since)) out.push('scope');
   if (f.running && !t.some(x => x.running)) out.push('running');
   if (f.agent && !t.some(x => x.mode !== 'ask')) out.push('agent');
   return out;
@@ -2578,7 +2681,7 @@ function paintFollowups() {
   result('followups', list.length, threads.length);
   keepFocus('followups', () => paint('followups', JSON.stringify([all, note, f, midnight(), agent, asker, [...openPanels], [...busy]]),
     () => [note ? el('p', {class: 'note err', role: 'status'}, note) : null, ...(list.length ? list.map(t => fuThread(t, byId))
-      : [noMatch('followups', 'No follow-ups yet. "Follow up" on a notification or a bot reply starts one.')])].filter(Boolean)));
+      : [noMatch('followups', 'No follow-ups ' + inScope('followups') + '. "Follow up" on a notification or a bot reply starts one.')])].filter(Boolean)));
 }
 async function loadFollowups(force) {
   // the timed refresh never rebuilds a list under a follow-up being typed
@@ -2669,36 +2772,49 @@ addEventListener('hashchange', () => route());
 
 // --- filter bar: one per tab, built from BARS. scopes: the segmented time scope [value, label]
 // and `scope` its default; toggles: [key, label, tone]; apply(key): what a change has to redo.
-const SCOPES = [['today', 'Today'], ['24h', '24 h'], ['7d', '7 days'], ['30d', '30 days']];
+// Time scopes, the same four on every tab (default 24h): hours back from now. 2w is the whole
+// retention window (SLACK_DASHBOARD_RETENTION_DAYS, 14 by default); the server keeps nothing older.
+const HOURS = {'24h': 24, '3d': 72, '7d': 168, '2w': 336};
+const SPAN = {'24h': '24 hours', '3d': '3 days', '7d': '7 days', '2w': '2 weeks'};  // empty states
+const hoursOf = scope => HOURS[scope];
+const inScope = name => 'in the last ' + SPAN[F[name].scope];
+// A scope saved by an older version: today -> 24h, a length ("30d", "7 days", "720h") -> the
+// nearest scope, anything else ("all") -> 2w.
+function scopeOf(v) {
+  if (Object.hasOwn(HOURS, v)) return v;
+  if (v === 'today') return '24h';
+  const m = /^(\d+(?:\.\d+)?)\s*([hdw])/i.exec(String(v).trim());
+  if (!m) return '2w';
+  const h = m[1] * {h: 1, d: 24, w: 168}[m[2].toLowerCase()];
+  return Object.keys(HOURS).reduce((a, b) => Math.abs(HOURS[b] - h) < Math.abs(HOURS[a] - h) ? b : a);
+}
+const SCOPES = [['24h', '24h'], ['3d', '3d'], ['7d', '7d'], ['2w', '2w']];
 const BARS = {
-  notifications: {noun: 'mentions', search: 'Search sender, source or text', scopes: SCOPES, scope: '7d',
+  notifications: {noun: 'mentions', search: 'Search sender, source or text', scopes: SCOPES, scope: '24h',
     toggles: [['asks', 'Asks you only', 't-ask'], ['hidedone', 'Hide done', 't-accent']],
     apply: key => key === 'scope' ? loadMentions(true) : paintMentions()},
-  replies: {noun: 'runs', search: 'Search replies and mentions', scopes: SCOPES, scope: '30d',
+  replies: {noun: 'runs', search: 'Search replies and mentions', scopes: SCOPES, scope: '24h',
     toggles: [['silent', 'Show silent', 't-accent'], ['hidedone', 'Hide done', 't-accent'],
       ['hasfu', 'Has follow-up', 't-follow']],
     apply: key => { if (key !== 'scope' && key !== 'q') return paintReplies();
       replyLimit = 50; loadReplies(true); }},  // a new scope or search starts on its first page
-  followups: {noun: 'threads', scopes: [['today', 'Today'], ['7d', '7 days'], ['all', 'All']], scope: 'all',
+  followups: {noun: 'threads', scopes: SCOPES, scope: '24h',
     toggles: [['hidedone', 'Hide done', 't-accent'], ['running', 'Running only', 't-ok'],
       ['agent', 'Agent only', 't-follow']],
     apply: () => paintFollowups()},
   activity: {noun: 'runs', toggles: [['erronly', 'Errors only', 't-err']], apply: () => loadActivity()},
 };
-const HOURS = {'24h': 24, '7d': 168, '30d': 720};
-// "Today" reaches back to the browser's local midnight (the API wants more than 0 hours).
-const hoursOf = scope => scope === 'today' ? Math.max(0.02, (Date.now() - midnight()) / 3600000) : HOURS[scope];
 const defaults = name => ({...(BARS[name].scopes ? {scope: BARS[name].scope} : {}),
   ...(BARS[name].search ? {q: ''} : {}), ...Object.fromEntries(BARS[name].toggles.map(t => [t[0], false]))});
 // The state of every filter, per tab. Kept in localStorage "smw-filters" as one versioned JSON
 // value (v2: {v, tab, <tab>: {scope, q, toggles}}) and read here, before the first fetch.
 const F = Object.fromEntries(Object.keys(BARS).map(name => [name, defaults(name)]));
 // v1 (2.13.1) had one window dropdown (hours in `win`) and one `today` switch shared by three
-// tabs: both are the time scope now.
+// tabs: both are the time scope now (scopeOf maps them).
 function migrate(s) {
   const today = s.today === true ? 'today' : undefined;
   return {tab: s.tab,
-    notifications: {scope: today || {1: '24h', 24: '24h', 168: '7d', 720: '30d'}[s.win]},
+    notifications: {scope: today || (s.win ? s.win + 'h' : undefined)},
     replies: {scope: today, silent: s.silent, hidedone: s.hidedone, q: s.q},
     followups: {scope: today, hidedone: s['hidedone-f']}, activity: {erronly: s.erronly}};
 }
@@ -2710,7 +2826,8 @@ try {
 for (const [name, f] of Object.entries(F)) {  // known keys only, each with a value of its kind
   const got = saved[name] || {};
   for (const k of Object.keys(f)) {
-    if (k === 'scope' ? BARS[name].scopes.some(o => o[0] === got[k]) : typeof got[k] === typeof f[k]) f[k] = got[k];
+    if (k === 'scope') { if (typeof got.scope === 'string') f.scope = scopeOf(got.scope); }
+    else if (typeof got[k] === typeof f[k]) f[k] = got[k];
   }
 }
 function saveFilters() {
