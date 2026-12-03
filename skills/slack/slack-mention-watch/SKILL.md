@@ -1,7 +1,7 @@
 ---
 name: slack-mention-watch
 description: Use when the user asks about Slack pings, mentions or what they missed, wants @mention alerts or a triaged digest while away, or asks to start/stop/open the mention dashboard (local UI server); can opt-in auto-react (:eyes: to questions, :raised_hands: to thanks) and opt-in start a background read-only review agent for PRs it is asked to review.
-version: 2.15.0
+version: 2.16.0
 author: LaansDole
 license: MIT
 metadata:
@@ -566,9 +566,9 @@ or `slack_mention_watch_cron.py`, or a name starting with `slack-mention`. `--jo
 
 | Tab | Source | Shows |
 | --- | --- | --- |
-| Notifications | cron sessions in `~/.hermes/state.db` | Mentions the bot received today / in the last 24 h / 7 d / 30 d, deduped by permalink, with their `Reacted:` and `review:` lines, a "dealt with" checkbox and a "Follow up" panel per row. Each row has the sender's initials avatar, a coloured source pill (`#channel`, `DM`, and `Jira KEY` / `Linear KEY` / `PR repo#N` when the text names one) and an "Asks you" chip. Slack links, `code` and code fences are rendered; text longer than four lines is cut with a "Show more" button. "Fetch live from Slack" runs `watch_mentions.py --recent <hours>` on click only (never on load or refresh) and shows its output. Filters: search, "Asks you only", "Hide done". |
-| Bot replies | same sessions | Each run that woke the model: date, model, the reply sent to Slack (or a Silent chip) and the mentions that run was given ("2 mentions: Bob, Eve"). Each run has its own "dealt with" checkbox and "Follow up" panel, and so has every mention inside it. Scope today / 24 h / 7 d / 30 d (default 30 d); search; "Show silent", "Hide done", "Has follow-up" filters. |
-| Follow-ups | the triage file, plus the sessions named in notifications and bot replies | Every Ask and every agent session, grouped into threads (one per session; a follow-up of a follow-up joins its thread), newest activity first; the count is the threads that are not done. Each thread: one "dealt with" checkbox for all its turns, an ASK / AGENT / MIXED / AUTO chip, a status chip, a link back to the root source, the resume command once, then the turns oldest first: your text, status, and the answer or final report. The Slack context that went along shows once per thread when every turn had the same, else per turn. Scope today / 7 d / all; "Hide done", "Running only", "Agent only" filters. |
+| Notifications | cron sessions in `~/.hermes/state.db` | Mentions the bot received in the last 24 h / 3 d / 7 d / 2 weeks, deduped by permalink, with their `Reacted:` and `review:` lines, a "dealt with" checkbox and a "Follow up" panel per row. Each row has the sender's initials avatar, a coloured source pill (`#channel`, `DM`, and `Jira KEY` / `Linear KEY` / `PR repo#N` when the text names one) and an "Asks you" chip. Slack links, `code` and code fences are rendered; text longer than four lines is cut with a "Show more" button. "Fetch live from Slack" runs `watch_mentions.py --recent <hours>` on click only (never on load or refresh) and shows its output. Filters: search, "Asks you only", "Hide done". |
+| Bot replies | same sessions | Each run that woke the model: date, model, the reply sent to Slack (or a Silent chip) and the mentions that run was given ("2 mentions: Bob, Eve"). Each run has its own "dealt with" checkbox and "Follow up" panel, and so has every mention inside it. Search; "Show silent", "Hide done", "Has follow-up" filters. |
+| Follow-ups | the triage file, plus the sessions named in notifications and bot replies | Every Ask and every agent session, grouped into threads (one per session; a follow-up of a follow-up joins its thread), newest activity first; the count is the threads that are not done. Each thread: one "dealt with" checkbox for all its turns, an ASK / AGENT / MIXED / AUTO chip, a status chip, a link back to the root source, the resume command once, then the turns oldest first: your text, status, and the answer or final report. The Slack context that went along shows once per thread when every turn had the same, else per turn. A thread is in the time scope when any turn (for an auto thread, its session's last run) is. "Hide done", "Running only", "Agent only" filters. |
 | Activity | `~/.hermes/cron/executions.db` | Counts and a table: nothing new (gate suppressed the run), sent, error, missed. |
 | Reviews | `review_spawn.py --sessions` | The review session table. |
 
@@ -578,13 +578,26 @@ live fetch there.
 
 Every tab has a sticky filter bar under the tabs: search, a time-scope segmented control,
 toggle chips for the state filters, and on the right the tally ("7 of 365") and the tab's action.
-**Today** in the scope shows what is from the browser's local day: mentions and runs dated today,
-follow-up threads with a turn today. The tab counts do not change. Filters that differ from the
-defaults show as removable chips on a second line with "Clear all" (per tab); when nothing
-matches, the page names the filters and offers "Clear all". "/" focuses the search field. On a
-narrow screen the toggles sit behind a "Filters (n)" button. All filters and the active tab are
-remembered by the browser (localStorage key `smw-filters`, one set per tab; a 2.13.1 value is
-migrated).
+Notifications, Bot replies and Follow-ups share one time scope control: **24h**, **3d**, **7d**,
+**2w** (now minus 24 / 72 / 168 / 336 hours; default 24h on every tab). 2w is the whole
+retention window. The tab counts do not change. Filters that differ from the defaults show as
+removable chips on a second line with "Clear all" (per tab); when nothing matches, the page names
+the filters and offers "Clear all". "/" focuses the search field. On a narrow screen the toggles
+sit behind a "Filters (n)" button. All filters and the active tab are remembered by the browser
+(localStorage key `smw-filters`, one set per tab; a 2.13.1 value is migrated, and a scope that no
+longer exists becomes the nearest one: Today -> 24h, 30 days / All -> 2w).
+
+**Retention.** Nothing older than `SLACK_DASHBOARD_RETENTION_DAYS` (default 14, `0` = off) is
+shown or kept. The API never returns older runs, mentions or follow-ups. Once at start (in a
+background thread) and then every 6 hours the dashboard deletes, for each watched job name,
+that job's cron sessions older than the window through the Hermes CLI:
+`hermes sessions prune --older-than <N>d --source cron --title "<job name> · " --yes` (argv
+list, no shell, 120 s). Hermes titles a cron session `<job name> · <Mon DD HH:MM>`, so the title
+filter matches that job only. It then saves the triage file, which drops follow-ups (with
+their image folders) and triage entries without activity inside the window. The result goes to
+the dashboard log and to `GET /api/status` as `retention: {days, last_run, sessions_deleted,
+followups_deleted, error}`; the status bar says "Keeps 14 days" and its tooltip names the last
+run.
 
 Colour carries meaning, always with a word: ochre = needs you (Asks you, Paused), green =
 running / answered / sent, rust = error / failed, violet = follow-ups and agents, teal = Ask and
@@ -659,8 +672,9 @@ The state lives in one JSON file, `SLACK_DASHBOARD_TRIAGE` (default
 A missing or corrupt file counts as empty. A notification is keyed by its permalink (or a hash of
 channel, sender, time and text when it has none), a bot reply by `run:<session id>`, a follow-up
 by `f:<id>`. A follow-up holds up to 4000 characters of your text and 20000 of the answer; the
-newest 300 follow-ups are kept (older ones go with their image folder), and done entries
-untouched for 60 days are dropped on the next save. Follow-up runs stored by 2.10 / 2.11 are
+newest 300 follow-ups are kept (older ones go with their image folder), and entries and
+follow-ups with no activity inside the retention window are dropped on the next save (and by
+every retention run). Follow-up runs stored by 2.10 / 2.11 are
 shown as agent follow-ups. Nothing is sent to Slack: "dealt with" is your own mark, it does not
 mark anything read.
 
@@ -715,7 +729,8 @@ and the tab says `sessions hook failed: <reason>`.
 
 API: `POST /api/triage` `{key, done?}` and `POST /api/followup` `{key, question, mode: "ask" |
 "agent", thread: true | false}` (answers at once with the new follow-up, status `running`);
-both accept only keys of notifications the bot was given in the last 90 days, `run:<session
+both accept only keys of notifications the bot was given inside the retention window (90 days
+when retention is off), `run:<session
 id>` keys of an existing bot reply, `f:<id>` keys of a follow-up and `s:<session id>` keys of
 an auto thread (triage: `done` only; followup: resumes that session). `GET /api/followups`
 gives `{items, open}` (and `note` when the sessions hook failed); each item has `id`, `kind`
@@ -726,7 +741,9 @@ gives `{items, open}` (and `note` when the sessions hook failed); each item has 
 `source_labels`, `agent`, `runs`, `status` (`running`, `idle`, `unknown`), `running`, `resume`
 and `answer` (the final report). `GET /api/mentions` items carry `key`, `triage`, `block` and
 `sessions` (`[{id, kind}]`); `GET /api/replies` items and their mentions carry `key`, `triage`
-and `sessions`; `GET /api/status` carries `followup_agent` and `ask_agent`.
+and `sessions`; `GET /api/status` carries `followup_agent`, `ask_agent` and `retention`. `hours`
+on `/api/mentions` and `/api/replies` is above 0 and at most 2160; the page sends 24, 72, 168 or
+336, and nothing older than the retention window comes back whatever `hours` says.
 
 Every request must carry a loopback `Host` header (DNS-rebinding guard); every POST also needs
 the page's per-process CSRF token and a same-origin `Origin`. There is no login: anyone who can
@@ -734,7 +751,8 @@ open a local port on the machine as you can use the page.
 
 Env: `HERMES_HOME` (default `~/.hermes`), `HERMES_BIN` (default `hermes` on PATH, else
 `~/.local/bin/hermes`), `SLACK_DASHBOARD_TRIAGE`, `SLACK_DASHBOARD_FOLLOWUP_CMD`,
-`SLACK_DASHBOARD_ASK_CMD` and `SLACK_DASHBOARD_SESSIONS_CMD` (above).
+`SLACK_DASHBOARD_ASK_CMD`, `SLACK_DASHBOARD_SESSIONS_CMD` and `SLACK_DASHBOARD_RETENTION_DAYS`
+(above).
 
 ## Write guarantee
 
@@ -776,8 +794,11 @@ nowhere else). "Fetch live from Slack" runs the read-only `watch_mentions.py --r
 (`file:<path>?mode=ro`) and never edits `jobs.json`. Its writes are `hermes cron
 pause|resume|create|remove` (argv lists, no shell), only for a watched job or that job's
 scheduled-resume helper, the helper script `~/.hermes/scripts/slack_dashboard_resume_<id>.sh`,
-the triage file (`SLACK_DASHBOARD_TRIAGE`, mode 600, atomic rename, never through a symlink) and
-downloaded images under `~/.hermes/cache/slack-followup-files/`.
+the triage file (`SLACK_DASHBOARD_TRIAGE`, mode 600, atomic rename, never through a symlink),
+downloaded images under `~/.hermes/cache/slack-followup-files/` (deleted with their follow-up)
+and the retention prune: `hermes sessions prune --older-than <N>d --source cron --title "<job
+name> · " --yes` (argv list, no shell, 120 s), only for watched job names, never without
+`--title`, only sessions older than `SLACK_DASHBOARD_RETENTION_DAYS`, never when it is `0`.
 A follow-up starts one process: the Ask command (180 s timeout) or the follow-up hook (90 s
 timeout), as an argv list without a shell, only on that click, only for a notification the bot
 was given, one of its replies or an earlier follow-up, and never two agent starts at once for
@@ -813,6 +834,7 @@ Settings come from the process env, then `~/.hermes/.env` directly.
 | `SLACK_DASHBOARD_FOLLOWUP_CMD` | unset -> `review_spawn.py --followup` if `SLACK_REVIEW_AGENT` is set, else "Send to agent" is disabled |
 | `SLACK_DASHBOARD_ASK_CMD` | unset -> `claude -p --model haiku --allowedTools Read` if `claude` is on PATH, else "Ask" is disabled |
 | `SLACK_DASHBOARD_SESSIONS_CMD` | unset -> `review_spawn.py --sessions --json`; status of the sessions named in notifications and bot replies |
+| `SLACK_DASHBOARD_RETENTION_DAYS` | `14`; days of notifications, bot replies and follow-ups the dashboard shows and keeps (older cron sessions of watched jobs are pruned through `hermes sessions prune`); `0` = off |
 
 ## Troubleshooting
 

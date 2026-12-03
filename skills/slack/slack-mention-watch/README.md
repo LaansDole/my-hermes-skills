@@ -48,8 +48,11 @@ for each new mention while you're away. Python stdlib only.
   read-only coding-agent session; a Follow-ups tab lists them all. A session the watcher started
   itself (e.g. a PR review) shows as a chip on its notification and bot reply that opens its
   AUTO thread on Follow-ups, with status and final report from the sessions hook
-  (`SLACK_DASHBOARD_SESSIONS_CMD`, default `review_spawn.py --sessions --json`) (controls and
-  guarantees in `SKILL.md`).
+  (`SLACK_DASHBOARD_SESSIONS_CMD`, default `review_spawn.py --sessions --json`). One time scope
+  on every tab: 24h / 3d / 7d / 2w. Nothing older than 14 days is shown or kept
+  (`SLACK_DASHBOARD_RETENTION_DAYS`, `0` = off): the dashboard prunes the watched jobs' old cron
+  sessions with `hermes sessions prune` and drops old follow-ups (controls and guarantees in
+  `SKILL.md`).
 - Dashboard in the background: ask Hermes "start the Slack dashboard" (CLI or Slack) and it runs
   `scripts/dashboard_ctl.py start`, which starts the page detached, waits until it is up and
   replies with the URL; `status` / `stop` likewise. Optional `/dashboard` and `/dashboard-stop`

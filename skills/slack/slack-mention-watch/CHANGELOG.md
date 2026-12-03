@@ -2,6 +2,30 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:` in SKILL.md and add a matching section; the release workflow publishes it.
 
+## [2.16.0] - 2026-12-03
+
+### Added
+- Dashboard: retention. Nothing older than `SLACK_DASHBOARD_RETENTION_DAYS` (default 14, `0` =
+  off) is shown or kept. At start (background thread) and every 6 hours it runs
+  `hermes sessions prune --older-than <N>d --source cron --title "<job name> · " --yes` for each
+  watched job (argv list, no shell, 120 s; never another job, never without `--title`), then
+  drops follow-ups (with their image folders) and triage entries with no activity in the window.
+  The result is logged and shown in `GET /api/status` as `retention: {days, last_run,
+  sessions_deleted, followups_deleted, error}`; the status line says "Keeps 14 days" with the
+  last run as its tooltip.
+
+### Changed
+- Dashboard: one time scope on Notifications, Bot replies and Follow-ups (auto threads
+  included): 24h / 3d / 7d / 2w, default 24h on every tab. Today, 30 days and All are gone; a
+  saved scope that no longer exists becomes the nearest one (Today -> 24h, 30 days / All -> 2w).
+  Empty states name the span ("in the last 3 days").
+- `/api/mentions`, `/api/replies` and `/api/followups` never return anything older than the
+  retention window, whatever `hours` says.
+
+### Removed
+- The 60-day rule for done triage entries: the retention window replaces it (the 300-newest
+  follow-up cap stays).
+
 ## [2.15.0] - 2026-12-03
 
 ### Added

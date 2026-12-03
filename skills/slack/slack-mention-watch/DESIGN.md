@@ -275,30 +275,33 @@ light and 4.68 in dark (ink-2 on mute-t).
   tint, sticky under the tabs, full width, no box. Left to right:
   1. Search (Notifications and Bot replies): a drawn magnifier, a clear button when there is
      text, "/" focuses it, Escape clears it. The field is a control, capped at 340px.
-  2. Time scope: a segmented control (ARIA radiogroup, one tab stop, arrow keys move). Today /
-     24 h / 7 days / 30 days, or Today / 7 days / All on Follow-ups. It replaces the old Window
-     dropdown and the "Today only" checkbox. The selected segment is accent on accent tint.
+  2. Time scope: a segmented control (ARIA radiogroup, one tab stop, arrow keys move), the same
+     four segments on Notifications, Bot replies and Follow-ups: 24h / 3d / 7d / 2w (2w = the
+     whole retention window). The selected segment is accent on accent tint.
   3. State filters: toggle chips (`aria-pressed`, 999px radius). A pressed chip takes its role
      tint, its role ink and a drawn check mark, so it is never colour alone. Notifications: Asks
      you only, Hide done. Bot replies: Show silent, Hide done, Has follow-up. Follow-ups: Hide
      done, Running only, Agent only. Activity: Errors only.
   4. The tally ("7 of 365", read out as "Showing 7 of 365 runs") and the tab's action ("Fetch
      live from Slack") flush right.
-  Controls are 36px high. Defaults: 7 days on Notifications, 30 days on Bot replies, All on
-  Follow-ups, every toggle off.
+  Controls are 36px high. Defaults: 24h on every tab, every toggle off.
 - **Active filters:** a second line in the bar, shown only when something differs from the
   defaults: one removable accent chip per filter ("Asks you only ×", the × is drawn), then a
   "Clear all" text button for the tab. Removing the last chip moves focus to the first control of
   the bar. When Bot replies has older runs outside the loaded page, "N older runs not loaded ·
   Show older" sits at the end of this line.
 - **No match:** "Nothing matches Asks you only + Search: foo." with a "Clear all" button, in
-  place of the list. An empty scope without filters keeps its own sentence.
+  place of the list. An empty scope without filters keeps its own sentence, naming the span
+  ("No mentions reached the bot in the last 3 days.").
 - **Mobile (640px or narrower):** the bar is three rows: search; the scope filling the width;
   "Filters (n)" (n = pressed toggles, `aria-expanded`) with the tally on its right. The button
   opens the toggle chips and the tab's action as further rows. Chips are 36px high there.
 - **Remembered:** every filter and the active tab are kept in localStorage (`smw-filters`,
   version 2: one object per tab) and applied before the first fetch; the URL hash wins for the
-  tab. A version 1 value (2.13.1) is migrated: "Today only" and the Window become the scope.
+  tab. A version 1 value (2.13.1) is migrated: "Today only" and the Window become the scope. A
+  saved scope that no longer exists becomes the nearest one (Today -> 24h, 30 days / All -> 2w).
+- **Status line** (right of the tabs): "Keeps 14 days · Page refreshed 09:12" when retention is
+  on; its tooltip names the last clean-up and what it deleted, or its error.
 - **Dividers**, strongest first. A group heading: 36px above, 8px below, a 1px rule in the edge
   colour. An item (notification row, bot-reply run, follow-up thread): a 1px rule with 20 to
   24px of space on both sides. Inside an item: hairlines in tight spacing (8 to 12px), so the

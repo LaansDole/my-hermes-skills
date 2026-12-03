@@ -1299,8 +1299,8 @@ def run_retention(ids=None, run=None):
         except OSError as e:
             error = "; ".join(filter(None, [error, f"triage store: {e}"]))
     RETENTION.update(last_run=_now(), sessions_deleted=sessions, followups_deleted=dropped, error=error)
-    print(f"retention ({days or 'off'} days): {sessions} sessions and {dropped} follow-ups deleted"
-          + (f"; error: {error}" if error else ""), flush=True)
+    print((f"retention ({days} days): {sessions} sessions and {dropped} follow-ups deleted"
+           if days else "retention off") + (f"; error: {error}" if error else ""), flush=True)
     return {**RETENTION, "days": days}
 
 
