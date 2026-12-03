@@ -41,7 +41,9 @@ JIRA_TOKEN, SLACK_REVIEW_JEV, SLACK_REVIEW_JEV_MIN (0.8), SLACK_REVIEW_JEV_LOG
 SLACK_REVIEW_GUARD_DIR (<SLACK_REVIEW_DIR>/guard-bin).
 
 Stdlib only. Flags: all passed through to watch_mentions.py; --dry-run also spawns nothing.
-`review_spawn.py --sessions` alone prints the session table (read only, no watcher run).
+`review_spawn.py --sessions` alone prints the session table (read only, no watcher run);
+`--sessions --json` prints it as one JSON object, {"sessions": [...]}, one entry per session id:
+the dashboard's sessions hook reads it.
 `review_spawn.py --followup` is the dashboard's follow-up hook: one JSON request on stdin
 ({key, block, note, session, context, mode, ...}), one JSON line on stdout ({ok, session, resume,
 log, pid, message}). It starts (or, for omp/claude, resumes) one read-only session on that Slack
@@ -830,9 +832,10 @@ def process(text, dry_run=False, now=None, spawner=spawn, checker=check_target, 
                 e = state[t] = {"created": now, "runs": 0, "rev": None}
             e.update(session=new, agent=agent, last_run=now, runs=e.get("runs", 0) + 1,
                      rev=HEAD_REVS.get(t) or e.get("rev"))
-        pid = LAUNCHED.pop(new, None)
+        pid, log = LAUNCHED.pop(new, None), LOGS.pop(new, None)
         for _, e in owned(new):
-            e.update(pid=pid, pending=[])  # the run got every queued block
+            # the run got every queued block; `log`: where --sessions --json finds its report
+            e.update(pid=pid, pending=[], **({"log": log} if log else {}))
         touched.add(new)
         save_state(path, state)  # a started run is on record even if this tick fails later
         return new, None
@@ -946,6 +949,40 @@ def sessions_table(now=None):
                    for r in rows)
 
 
+def sessions_json(now=None):
+    """The session table as the dashboard's sessions hook reads it: {"sessions": [...]}, one
+    entry per session id (targets merged), newest run first. Read only. A custom agent has no
+    session id, so it is left out."""
+    now = time.time() if now is None else now
+
+    def iso(s):
+        return datetime.fromtimestamp(s).astimezone().isoformat(timespec="seconds")
+
+    out = {}
+    rows = load_state(state_path(), now).items()
+    for t, e in sorted(rows, key=lambda kv: float(kv[1].get("created") or kv[1]["last_run"])):
+        agent, sid = e.get("agent"), e["session"]
+        if agent == "custom":
+            continue
+        pseudo = t.startswith("followup:")  # a follow-up without a PR or ticket
+        s = out.setdefault(sid, {
+            "session": sid, "kind": e.get("kind") or ("followup" if pseudo else "review"),
+            "targets": [], "agent": agent, "first": float(e.get("created") or e["last_run"]),
+            "last": float(e["last_run"]), "runs": 0, "running": False, "pid": None, "log": None,
+            "resume": _resume_cmd(agent, sid) if agent in ("omp", "claude") else None})
+        if not pseudo:
+            s["targets"].append(t)
+        alive = _alive(e.get("pid"))
+        s.update(first=min(s["first"], float(e.get("created") or e["last_run"])),
+                 last=max(s["last"], float(e["last_run"])), runs=max(s["runs"], e.get("runs", 1)),
+                 running=s["running"] or alive, pid=e["pid"] if alive else s["pid"],
+                 log=s["log"] or e.get("log"))
+    rows = sorted(out.values(), key=lambda s: -s["last"])
+    return json.dumps({"sessions": [
+        {**{k: v for k, v in s.items() if k not in ("first", "last")},
+         "first_run": iso(s["first"]), "last_run": iso(s["last"])} for s in rows]}) + "\n"
+
+
 # Follow-up hook (dashboard "Start agent") -----------------------------------
 
 NOTE_BRIEF = """\
@@ -1018,11 +1055,11 @@ def followup(req, now=None, launcher=None):
     rows = [e for e in owned if e.get("agent") == agent] if again else []
     if not rows:
         rows = [state.setdefault(target, {})]
-        rows[0].update(created=now, runs=0, rev=None)
+        rows[0].update(created=now, runs=0, rev=None, kind="followup")
     pid, log = LAUNCHED.pop(new, None), LOGS.pop(new, None)
     for e in rows:
         e.update(session=new, agent=agent, last_run=now, runs=e.get("runs", 0) + 1, pid=pid,
-                 pending=e.get("pending") or [])
+                 pending=e.get("pending") or [], **({"log": log} if log else {}))
     save_state(path, state)
     if agent == "custom":  # no session id: `new` is its log path
         return {"ok": True, "session": None, "resume": None, "log": new, "pid": pid,
@@ -1035,6 +1072,9 @@ def main():
     args = sys.argv[1:]
     if args == ["--sessions"]:  # inspect only: no watcher, no Slack
         sys.stdout.write(sessions_table())
+        return 0
+    if args == ["--sessions", "--json"]:  # the dashboard's sessions hook
+        sys.stdout.write(sessions_json())
         return 0
     if args == ["--followup"]:  # dashboard hook: no watcher, no Slack
         try:

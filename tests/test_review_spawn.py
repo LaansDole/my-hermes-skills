@@ -21,6 +21,7 @@ import time
 import unittest
 import urllib.error
 from pathlib import Path
+from datetime import datetime
 from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent.parent / "skills/slack/slack-mention-watch/scripts/review_spawn.py"
@@ -103,6 +104,7 @@ class Env(unittest.TestCase):
                 os.environ.pop(k, None)
         rs._gh_login.cache_clear()
         rs.LAUNCHED.clear()
+        rs.LOGS.clear()
 
 
 # Parsing --------------------------------------------------------------------
@@ -983,13 +985,15 @@ class SessionTest(ProcBase):
         self.assertIn("review: failed (gone; log /tmp/l.err)", out)
         self.assertEqual(self.table(), {PR812: entry("R0", 1000.0, rev=A)})
 
-    def test_launch_pid_recorded(self):
+    def test_launch_pid_and_log_recorded(self):
         def spawner(block, targets, now):
             rs.LAUNCHED["S9"] = 4242
+            rs.LOGS["S9"] = "/tmp/S9.jsonl"
             return "S9"
         self.run_(digest(P812), spawner=spawner)
-        self.assertEqual(self.table()[PR812]["pid"], 4242)
-        self.assertEqual(rs.LAUNCHED, {})
+        e = self.table()[PR812]
+        self.assertEqual((e["pid"], e["log"]), (4242, "/tmp/S9.jsonl"))
+        self.assertEqual((rs.LAUNCHED, rs.LOGS), ({}, {}))
 
     def test_started_run_saved_even_if_tick_crashes(self):
         def checker(t):
@@ -1285,6 +1289,33 @@ class WrapperTest(Env):
         with open(self.state) as f:
             self.assertEqual(f.read(), before)
 
+    def test_sessions_json(self):
+        now = time.time()
+        rs.save_state(self.state, {
+            PR812: entry("R0", now - 3600, rev=A, runs=2, pid=os.getpid(), log="/tmp/R0.jsonl"),
+            "ABC-401": entry("R0", now - 7200, created=now - 9000),  # same session: merged
+            "followup:1234567890": entry("F0", now - 60, agent="claude"),
+            "ABC-5": entry("/x.log", now - 60, agent="custom"),  # no session id: left out
+            "ABC-6": entry("M0", now - 86400, agent=None)})
+        with open(self.state) as f:
+            before = f.read()
+        r = self.run_main("--sessions", "--json")
+        self.assertEqual((r.returncode, r.child_args, r.stderr), (0, None, ""))
+        iso = lambda s: datetime.fromtimestamp(s).astimezone().isoformat(timespec="seconds")  # noqa: E731
+        self.assertEqual(json.loads(r.stdout), {"sessions": [
+            {"session": "F0", "kind": "followup", "targets": [], "agent": "claude",
+             "first_run": iso(now - 60), "last_run": iso(now - 60), "runs": 1, "running": False,
+             "pid": None, "log": None, "resume": "cd ~/code && claude --resume F0"},
+            {"session": "R0", "kind": "review", "targets": ["ABC-401", PR812], "agent": "omp",
+             "first_run": iso(now - 9000), "last_run": iso(now - 3600), "runs": 2,
+             "running": True, "pid": os.getpid(), "log": "/tmp/R0.jsonl",
+             "resume": "cd ~/code && omp --resume R0"},
+            {"session": "M0", "kind": "review", "targets": ["ABC-6"], "agent": None,
+             "first_run": iso(now - 86400), "last_run": iso(now - 86400), "runs": 1,
+             "running": False, "pid": None, "log": None, "resume": None}]})
+        with open(self.state) as f:
+            self.assertEqual(f.read(), before)
+
 
 # --followup (dashboard hook) -------------------------------------------------
 
@@ -1329,8 +1360,8 @@ class FollowupTest(Env):
         self.assertNotIn("F1", {**rs.LAUNCHED, **rs.LOGS})
         self.assertIn("NEVER edit files", text)  # the existing read-only rules
         e = self.table()[PR812]
-        self.assertEqual((e["session"], e["agent"], e["runs"], e["pid"], e["last_run"]),
-                         ("F1", "omp", 1, 4242, self.NOW))
+        self.assertEqual((e["session"], e["agent"], e["runs"], e["pid"], e["last_run"], e["log"],
+                          e["kind"]), ("F1", "omp", 1, 4242, self.NOW, "/tmp/F1.jsonl", "followup"))
         self.assertIn("F1", rs.sessions_table(self.NOW))  # listed by --sessions / Reviews tab
 
     def test_dashboard_context_goes_into_the_brief(self):
