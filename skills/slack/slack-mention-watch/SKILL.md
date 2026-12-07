@@ -1,7 +1,7 @@
 ---
 name: slack-mention-watch
 description: Use when the user asks about Slack pings, mentions or what they missed, wants @mention alerts or a triaged digest while away, or asks to start/stop/open the mention dashboard (local UI server); can opt-in auto-react (:eyes: to questions, :raised_hands: to thanks) and opt-in start a background read-only review agent for PRs it is asked to review.
-version: 2.17.0
+version: 2.17.1
 author: LaansDole
 license: MIT
 metadata:

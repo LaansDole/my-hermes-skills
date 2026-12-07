@@ -2,6 +2,14 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:` in SKILL.md and add a matching section; the release workflow publishes it.
 
+## [2.17.1] - 2026-12-07
+
+### Fixed
+- Channel messages were listed as group DMs. Slack has no `is:mpim` search modifier (that query
+  returned ordinary channel messages), so the second search is gone; a result of `is:dm` counts
+  as a direct message only when its channel object is a DM (`is_im`) or a group DM (`is_mpim`
+  or an `mpdm-` name). Every other result is discarded.
+
 ## [2.17.0] - 2026-12-07
 
 ### Added

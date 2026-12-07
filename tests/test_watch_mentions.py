@@ -1105,10 +1105,10 @@ class CatchUpBase(Base):
     def ts(self, hours_ago):
         return f"{self.now - hours_ago * 3600:.6f}"
 
-    def routes(self, mentions=(), dms=(), mpims=(), **more):
+    def routes(self, mentions=(), dms=(), **more):
         def search(req):
             q = query_of(req)["query"]
-            hits = dms if q.startswith("is:dm") else mpims if q.startswith("is:mpim") else mentions
+            hits = dms if q.startswith("is:dm") else mentions
             return search_payload(*hits)
         return {"search.messages": search, "users.info": self.NAMES,
                 "conversations.replies": {"ok": True, "messages": []}, **more}
@@ -1271,8 +1271,8 @@ def users(req):
 
 
 class DmBase(CatchUpBase):
-    def routes(self, mentions=(), dms=(), mpims=(), **more):
-        return super().routes(mentions, dms, mpims, **{"users.info": users, **more})
+    def routes(self, mentions=(), dms=(), **more):
+        return super().routes(mentions, dms, **{"users.info": users, **more})
 
     def queries(self, fake):
         return [query_of(r)["query"] for r in fake.requests if "search.messages" in r.full_url]
@@ -1297,8 +1297,7 @@ class Dms(DmBase):
         # a DM is never reacted to and has no thread to fetch
         self.assertFalse({"reactions.add", "conversations.replies"} & set(fake.methods()))
         after = wm.datetime.fromtimestamp(self.now - 5 * 3600 - wm.OVERLAP_SECS - 86400)
-        self.assertEqual(self.queries(fake), [f"<@{UID}>", f"is:dm after:{after:%Y-%m-%d}",
-                                              f"is:mpim after:{after:%Y-%m-%d}"])
+        self.assertEqual(self.queries(fake), [f"<@{UID}>", f"is:dm after:{after:%Y-%m-%d}"])
 
     def test_own_reply_answers_what_came_before_it(self):
         fake = FakeSlack(self.routes(dms=[dm(self.ts(1), text="still there?"),
@@ -1338,10 +1337,22 @@ class Dms(DmBase):
         self.assertNotIn("Kind: direct message", out)
 
     def test_group_dm(self):
-        g = match(self.ts(1), text="lunch?", channel={"id": "G1", "name": "mpdm-carol--dave-1"})
-        _, out = self.run_main(FakeSlack(self.routes(mpims=[g])), "--digest")
-        self.assertIn("### Mention 1 -- Group DM -- from carol at", out)
-        self.assertIn("Kind: direct message (1 unanswered)", out)
+        for cid, ch in (("G1", {"name": "mpdm-carol--dave-1"}),
+                        ("G2", {"name": "x", "is_mpim": True})):
+            g = match(self.ts(1), text="lunch?", channel={"id": cid, **ch})
+            _, out = self.run_main(FakeSlack(self.routes(dms=[g])), "--digest", "--dry-run")
+            self.assertIn("### Mention 1 -- Group DM -- from carol at", out)
+            self.assertIn("Kind: direct message (1 unanswered)", out)
+
+    def test_channel_result_is_not_a_direct_message(self):
+        c = match(self.ts(1), text="thread chatter", channel={
+            "id": "C0GEN", "name": "general", "is_channel": True, "is_mpim": False})
+        fake = FakeSlack(self.routes(dms=[c, dm(self.ts(2), text="real one")]))
+        _, out = self.run_main(fake, "--digest")
+        self.assertTrue(out.startswith("NEW MENTIONS: 1 "))
+        self.assertIn("### Mention 1 -- DM -- from carol at", out)
+        self.assertNotIn("thread chatter", out)
+        self.assertNotIn("Group DM", out)
 
     def test_mentions_and_dms_are_ordered_by_time(self):
         fake = FakeSlack(self.routes(mentions=[match(self.ts(1))], dms=[dm(self.ts(2))]))

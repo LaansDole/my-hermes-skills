@@ -236,20 +236,22 @@ def search_mentions(token, uid, floor, count=50, pages=1, warn=False):
 def direct_messages(token, uid, floor, name, bot_tok, paging, skip=(), warn=False):
     """Unanswered plain DMs (no @mention needed) newer than `floor`: one dict per conversation,
     oldest first -- its latest unanswered message plus `dm`, every unanswered one oldest first.
-    Two searches (`is:dm`, `is:mpim`), so search:read is the only scope. A message of the
+    One search (`is:dm`), so search:read is the only scope; a result counts only when its channel
+    object says so: `is_im` = DM, `is_mpim` or an `mpdm-` name = Group DM, anything else (a
+    channel) is discarded. A message of the
     watched user answers everything before it. Dropped: bots and apps, SLACK_HOME_CHANNEL,
     ignored users and the `channel:ts` keys in `skip`."""
     after = datetime.fromtimestamp(floor - 86400).strftime("%Y-%m-%d")  # `after:` is exclusive
     convs = {}
-    for query in ("is:dm", "is:mpim"):
-        for m in search(token, f"{query} after:{after}", floor, *paging, warn):
-            ch = m.get("channel") or {}
-            # group DMs come back with is_im and is_mpim both false, named "mpdm-..."
-            group = (query == "is:mpim" or ch.get("is_mpim")
-                     or str(ch.get("name") or "").startswith("mpdm-"))
-            convs.setdefault(ch.get("id", ""), {})[m["ts"]] = {  # pages can overlap
-                **item(m), "channel": "Group DM" if group else "DM",
-                "bot": m.get("subtype") == "bot_message" or bool(m.get("bot_id"))}
+    for m in search(token, f"is:dm after:{after}", floor, *paging, warn):
+        ch = m.get("channel") or {}
+        # group DMs can come back with is_im and is_mpim both false, named "mpdm-..."
+        group = ch.get("is_mpim") or str(ch.get("name") or "").startswith("mpdm-")
+        if not (group or ch.get("is_im")):
+            continue  # a channel message: Slack search modifiers are no guarantee
+        convs.setdefault(ch.get("id", ""), {})[m["ts"]] = {  # pages can overlap
+            **item(m), "channel": "Group DM" if group else "DM",
+            "bot": m.get("subtype") == "bot_message" or bool(m.get("bot_id"))}
     if not convs:
         return []
     home, bots = env("SLACK_HOME_CHANNEL"), ignored_users(bot_tok)
