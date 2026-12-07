@@ -12,7 +12,10 @@ $HERMES_HOME/cache/slack-followup-files/. Slack is only read, only for a follow-
 Slack thread and images" on (conversations.replies through watch_mentions.api, image downloads
 from files.slack.com). Every SQLite open is read-only. When a notification or a bot reply names an
 agent session, the read-only sessions hook (SLACK_DASHBOARD_SESSIONS_CMD, default
-`review_spawn.py --sessions --json`) is run for the status of those sessions.
+`review_spawn.py --sessions --json`) is run for the status of those sessions. The watcher's state
+file (SLACK_MENTION_STATE_FILE) is only read, for its catch-up records ("While you were away");
+"What's waiting?" on a paused job runs the read-only `watch_mentions.py --since <paused at> --dms`,
+on a click only.
 
 Run:  python3 dashboard.py [--port 8090] [--job ID ...] [--open]      (--check: inspect and exit)
 """
@@ -1800,6 +1803,13 @@ h2 span { font-weight: 400; color: var(--ink-2); }
 }
 #flash { padding: 0 var(--pad); font-weight: 600; }
 #flash:not(:empty) { padding-block: 12px; border-bottom: 1px solid var(--rule); }
+/* away banner: one flat line under the header while the newest catch-up is fresh (7 days) */
+.away { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 12px var(--pad);
+  background: var(--band); border-bottom: 1px solid var(--rule); }
+.away[hidden], .seg button[hidden] { display: none; }
+.away-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-left: auto; }
+#waiting { border-bottom: 1px solid var(--rule); padding-bottom: 12px; }
+@media (width <= 640px) { .away-acts { margin-left: 0; } }
 
 .tabs { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
         gap: 0 24px; padding: 0 var(--pad); border-bottom: 1px solid var(--rule); }
@@ -2005,7 +2015,12 @@ tbody tr:hover { background: var(--wash); }
 <header id="jobs" aria-label="Bot status">
   <div class="skel" role="status"><span class="vh">Loading bot status…</span><i></i><i></i><i></i></div>
 </header>
+<aside id="away" class="away" aria-label="While you were away" hidden></aside>
 <p id="flash" role="status" aria-live="polite"></p>
+<section id="waiting" aria-labelledby="waiting-head" hidden>
+  <p class="note"><span id="waiting-head"></span><button type="button" id="waiting-close">Close</button></p>
+  <pre id="waiting-out" aria-live="polite"></pre>
+</section>
 
 <div class="tabs">
   <div role="tablist" aria-label="Views">
@@ -2068,6 +2083,7 @@ const openPanels = new Set(), openTexts = new Set(), drafts = new Map(), noThrea
   openFolds = new Set(), uids = new Map();
 let mentionItems = null, replyData = null, followData = null;
 let agent = {configured: false, label: ''}, asker = {configured: false, label: ''};
+let away = null;  // the newest catch-up of the watcher, from /api/status
 
 function el(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -2105,8 +2121,9 @@ function avatar(name) {
   const initials = words.length ? first(words[0]) + (words.length > 1 ? first(words[words.length - 1]) : '') : '?';
   return el('span', {class: 'av ' + TONES[h % TONES.length], 'aria-hidden': 'true'}, initials.toUpperCase());
 }
-// Where a mention came from: a Slack channel ("#name") or a DM.
-const chanPill = ch => ch === 'DM' ? pill('t-info', 'DM') : pill('t-accent', ch || '(no source)');
+// Where a mention came from: a Slack channel ("#name"), a DM or a group DM.
+const chanPill = ch => ch === 'DM' || ch === 'Group DM' ? pill('t-info', ch)
+  : pill('t-accent', ch || '(no source)');
 // What a mention refers to: GitHub pull requests ("PR repo#12") and ticket keys ("Jira OPS-12";
 // "Linear ENG-12" when the sender or a linear.app link says so), at most three.
 // ponytail: wording heuristics on the text; a real type needs the digest script to name it.
@@ -2189,6 +2206,11 @@ function left(ms) {
   return (d ? d + (d === 1 ? ' day ' : ' days ') + h + ' h' : h ? h + ' h ' + m % 60 + ' min' : m + ' min')
     + ' left';
 }
+function dur(ms) {  // "3d 1h", "5h 20m", "45m": the form of the watcher's AWAY line
+  const m = Math.max(0, Math.floor(ms / 60000)), d = Math.floor(m / 1440), h = Math.floor(m % 1440 / 60);
+  return d ? d + 'd ' + h + 'h' : h ? h + 'h ' + m % 60 + 'm' : m + 'm';
+}
+const win = a => when(a.from) + ' \u2192 ' + when(a.to) + ' (' + a.duration + ')';  // a catch-up window
 function tick() {  // elapsed share between paused-at and the scheduled resume
   for (const p of document.querySelectorAll('.progress')) {
     const from = +p.dataset.from, to = +p.dataset.to, now = Date.now();
@@ -2198,6 +2220,7 @@ function tick() {  // elapsed share between paused-at and the scheduled resume
     p.setAttribute('aria-valuetext', left(to - now));
     p.nextSibling.children[1].textContent = left(to - now);
   }
+  for (const s of document.querySelectorAll('[data-since]')) s.textContent = dur(Date.now() - s.dataset.since);
 }
 function jobRow(j) {
   const paused = !j.enabled || j.state === 'paused';
@@ -2209,20 +2232,24 @@ function jobRow(j) {
         j.next_run_at ? ' \u00b7 next check ' + when(j.next_run_at, true) : null);  // never while paused
   const from = Date.parse(j.paused_at), to = resume ? Date.parse(resume.run_at) : NaN;
   const bar = paused && to > from;
+  const since = paused && !isNaN(from);
   const meta = el('p', {class: 'meta num'},
-    (paused && !bar && j.paused_at ? 'Paused since ' + when(j.paused_at) + ' \u00b7 ' : '')
-    + (j.last_run_at ? 'Last check ' + when(j.last_run_at) + (j.last_status ? ' \u00b7 ' + j.last_status : '')
-      : 'No check yet'));
+    since ? 'Paused since ' + when(j.paused_at) + ' (' : null,
+    since ? el('span', {'data-since': from}, dur(Date.now() - from)) : null, since ? ') \u00b7 ' : null,
+    j.last_run_at ? 'Last check ' + when(j.last_run_at) + (j.last_status ? ' \u00b7 ' + j.last_status : '')
+      : 'No check yet');
   const btn = (label, action, getUntil, cls) => {
     const b = el('button', {type: 'button', class: cls || ''}, label);
     b.addEventListener('click', () => control(j, action, getUntil && getUntil(), b));
     return b;
   };
   const until = el('input', {type: 'datetime-local', 'aria-label': 'Pause ' + j.name + ' until'});
+  const wait = since ? el('button', {type: 'button'}, 'What\u2019s waiting?') : null;  // asks Slack: click only
+  if (wait) wait.addEventListener('click', () => fetchWaiting(j, wait));
   const actions = el('div', {class: 'actions'},
     paused ? btn('Resume now', 'resume', null, 'primary') : btn('Pause', 'pause', null, 'primary'),
     until, btn('Pause until', 'pause_until', () => until.value),
-    resume ? btn('Cancel scheduled resume', 'cancel_resume') : null);
+    resume ? btn('Cancel scheduled resume', 'cancel_resume') : null, wait);
   const head = el('div', {class: 'head'},
     el('div', null,
       el('h2', null, j.name, el('span', null, (j.schedule ? ' \u00b7 ' + j.schedule : '') + ' \u00b7 ' + j.id)),
@@ -2252,6 +2279,45 @@ async function control(j, action, until, button) {
   button.disabled = false;
   loadStatus(true);
 }
+async function fetchWaiting(j, b) {  // read only: watch_mentions.py --since <paused at> --dms
+  const out = $('waiting-out');
+  b.disabled = true; b.setAttribute('aria-busy', 'true');
+  $('waiting').hidden = false;
+  $('waiting-head').textContent = 'What reached you since ' + j.name + ' was paused (' + when(j.paused_at) + ')';
+  out.textContent = 'Asking Slack. This can take up to two minutes.';
+  try {
+    const r = await post('/api/waiting?job=' + encodeURIComponent(j.id));
+    out.textContent = (r.exit ? 'exit ' + r.exit + '\n' : '') + (r.output || '(no output)');
+  } catch (e) { out.textContent = 'Could not ask Slack: ' + e.message; }
+  b.disabled = false; b.removeAttribute('aria-busy');
+}
+$('waiting-close').addEventListener('click', () => { $('waiting').hidden = true; });
+function paintAway(a) {
+  away = a || null;
+  if (!away && F.notifications.scope === 'away') setFilter('notifications', 'scope', '24h');
+  else syncBar('notifications');
+  const fresh = away && !away.dismissed && Date.now() - Date.parse(away.to) < 7 * 86400000;
+  $('away').hidden = !fresh;
+  if (!fresh) return;
+  paint('away', JSON.stringify(away), () => {
+    const n = away.notifications, found = away.mentions + away.dms;
+    const what = n ? plural(n, 'notification') + ', ' + (away.open ? away.open + ' not dealt with' : 'all dealt with')
+      : found ? found + ' found by the watcher, not reported by the bot yet' : 'nothing pinged you.';
+    const see = el('button', {type: 'button'}, 'Show what I missed');
+    see.addEventListener('click', () => {
+      F.notifications.scope = 'away'; saveFilters(); syncBar('notifications'); show('notifications', true, true);
+    });
+    const dis = el('button', {type: 'button', class: 'link'}, 'Dismiss');
+    dis.addEventListener('click', async () => {
+      dis.disabled = true;
+      try { await post('/api/triage', {key: away.key, done: true}); }
+      catch (e) { flash('Could not dismiss: ' + e.message, true); }
+      loadStatus(true);
+    });
+    return [chip('t-ask', 'While you were away'), el('strong', {class: 'num'}, win(away)),
+      el('span', {class: 'quiet'}, what), el('span', {class: 'away-acts'}, n ? see : null, dis)];
+  });
+}
 async function loadStatus(force) {
   // do not rebuild the row while the user is typing a date into it
   if (!force && document.activeElement && document.activeElement.matches('#jobs input')) return tick();
@@ -2261,6 +2327,7 @@ async function loadStatus(force) {
     if (JSON.stringify([a, q]) !== JSON.stringify([agent, asker])) { agent = a; asker = q; repaint(); }
     paint('jobs', JSON.stringify(s.jobs), () => s.jobs.length ? s.jobs.map(jobRow) : empty(
       'No slack-mention cron job found. Create one (see SKILL.md) or start the dashboard with --job <id>.'));
+    paintAway(s.away);
     const r = s.retention || {days: 0};  // the server's clean-up: "Keeps 14 days", its last run on hover
     $('updated').textContent = (r.days ? 'Keeps ' + plural(r.days, 'day') + ' \u00b7 ' : '')
       + 'Page refreshed ' + HM.format(new Date());
@@ -2292,7 +2359,7 @@ function collapse(items) {
   }
   return [...groups.values()];
 }
-const asksYou = g => g.some(x => /\?/.test(x.text || '') || !!x.review || /eyes/.test(x.reacted || ''));
+const asksYou = g => g.some(x => /\?/.test(x.text || '') || !!x.review || /eyes/.test(x.reacted || '') || x.dm > 0);
 // --- triage: the "dealt with" checkbox and the follow-up panel
 const BLANK = {done: false, done_at: null, followup: false};
 const tri = m => m.triage || BLANK;
@@ -2530,8 +2597,11 @@ function mentionRow(g, scope, plain) {
     el('span', {class: 'who'}, avatar(m.sender), el('span', null, m.sender)),
     el('span', {class: 'src'}, chanPill(m.channel), ...refPills({...m, review})),
     el('div', {class: 'body'},
-      asksYou(g) && !plain ? el('p', {class: 'flag'}, chip('t-ask', 'Asks you')) : null,
+      asksYou(g) && !plain || m.dm || g.some(x => x.away) ? el('p', {class: 'flag line'},
+        asksYou(g) && !plain ? chip('t-ask', 'Asks you') : null, m.dm ? chip('t-info', 'Direct message') : null,
+        g.some(x => x.away) ? chip('t-mute', 'While away') : null) : null,
       ...mentionText(id, m.text),
+      m.dm > 1 ? el('p', {class: 'extra'}, m.dm + ' unanswered messages, the newest is shown') : null,
       n > 1 ? el('p', {class: 'extra'}, n === 2 ? 'sent twice' : 'sent ' + n + ' times') : null,
       reacted ? el('p', {class: 'extra'}, 'Reacted: ' + reacted.replace(/:([\w+-]+):/g, '$1')) : null,
       review ? linkIds(el('p', {class: 'extra mono'}, 'review: ' + review), sessions) : null,
@@ -2588,7 +2658,8 @@ async function loadMentions(force) {
   if (!force && document.activeElement && document.activeElement.matches('#mentions textarea')) return;
   try {
     const scope = F.notifications.scope;
-    const d = await api('/api/mentions?hours=' + hoursOf(scope).toFixed(2));
+    const d = await api(scope === 'away' ? '/api/mentions?away=1'
+      : '/api/mentions?hours=' + hoursOf(scope).toFixed(2));
     if (scope !== F.notifications.scope) return;  // an answer for a scope that was left
     mentionItems = d.items;
     paintMentions();
@@ -2668,7 +2739,9 @@ function runCard(r) {
     el('div', {class: 'run-head'}, c.tick, el('span', {class: 'who num'}, stamp(r.started_at)),
       el('span', {class: 'quiet'}, r.model || 'model unknown'),
       r.silent ? chip('t-mute', 'Silent') : null,
-      looksFailed(r.reply) ? chip('t-err', 'Error') : null, ...sessChips(r.sessions), c.more),
+      looksFailed(r.reply) ? chip('t-err', 'Error') : null,
+      r.away ? chip('t-ask', 'Catch-up') : null, r.away ? el('span', {class: 'quiet num'}, win(r.away)) : null,
+      ...sessChips(r.sessions), c.more),
     r.silent ? null : linkIds(el('div', {class: 'reply'}, ...(r.reply ? markdown(r.reply) : [el('p', null,
       '(no reply recorded for this run)')])), r.sessions),
     c.panel,
@@ -2849,10 +2922,13 @@ async function loadActivity() {
       if (!items.length) return noMatch('activity', 'No runs recorded yet.');
       const row = i => el('tr', null, el('td', {class: 'num'}, when(i.claimed_at)),
         el('td', {class: 'num'}, when(i.finished_at)),
-        el('td', null, chip(TONE[i.outcome] || 't-mute', OUTCOME[i.outcome] || String(i.outcome))),
-        el('td', {class: 'quiet'}, String(i.status || '-')), el('td', {class: 'err'}, i.error ? String(i.error) : ''));
+        el('td', null, chip(TONE[i.outcome] || 't-mute', OUTCOME[i.outcome] || String(i.outcome)),
+          i.away ? ' ' : null, i.away ? chip('t-ask', 'Catch-up') : null),
+        el('td', {class: 'quiet'}, String(i.status || '-')),
+        el('td', null, i.error ? el('span', {class: 'err'}, String(i.error)) : null,
+          i.away ? el('span', {class: 'quiet num'}, (i.error ? ' \u00b7 ' : '') + 'away ' + win(i.away)) : null));
       return el('div', {class: 'scroll'}, el('table', null,
-        el('thead', null, el('tr', null, ...['Claimed', 'Finished', 'Outcome', 'Status', 'Error'].map(
+        el('thead', null, el('tr', null, ...['Claimed', 'Finished', 'Outcome', 'Status', 'Detail'].map(
           h => el('th', {scope: 'col'}, h)))),
         el('tbody', null, ...items.map(row))));
     });
@@ -2914,12 +2990,14 @@ addEventListener('hashchange', () => route());
 // retention window (SLACK_DASHBOARD_RETENTION_DAYS, 14 by default); the server keeps nothing older.
 const HOURS = {'24h': 24, '3d': 72, '7d': 168, '2w': 336};
 const SPAN = {'24h': '24 hours', '3d': '3 days', '7d': '7 days', '2w': '2 weeks'};  // empty states
-const hoursOf = scope => HOURS[scope];
-const inScope = name => 'in the last ' + SPAN[F[name].scope];
+// "away": the newest catch-up; its items come by /api/mentions?away=1, the hours are for the live fetch
+const hoursOf = scope => scope !== 'away' ? HOURS[scope]
+  : away ? Math.min(2160, Math.max(1, (Date.now() - Date.parse(away.from)) / 3600000)) : 24;
+const inScope = name => F[name].scope === 'away' ? 'while you were away' : 'in the last ' + SPAN[F[name].scope];
 // A scope saved by an older version: today -> 24h, a length ("30d", "7 days", "720h") -> the
 // nearest scope, anything else ("all") -> 2w.
 function scopeOf(v) {
-  if (Object.hasOwn(HOURS, v)) return v;
+  if (Object.hasOwn(HOURS, v) || v === 'away') return v;
   if (v === 'today') return '24h';
   const m = /^(\d+(?:\.\d+)?)\s*([hdw])/i.exec(String(v).trim());
   if (!m) return '2w';
@@ -2928,7 +3006,8 @@ function scopeOf(v) {
 }
 const SCOPES = [['24h', '24h'], ['3d', '3d'], ['7d', '7d'], ['2w', '2w']];
 const BARS = {
-  notifications: {noun: 'mentions', search: 'Search sender, source or text', scopes: SCOPES, scope: '24h',
+  notifications: {noun: 'mentions', search: 'Search sender, source or text', scope: '24h',
+    scopes: [...SCOPES, ['away', 'Away']],  // Away shows only while a catch-up is recorded
     toggles: [['asks', 'Asks you only', 't-ask'], ['hidedone', 'Hide done', 't-accent']],
     apply: key => key === 'scope' ? loadMentions(true) : paintMentions()},
   replies: {noun: 'runs', search: 'Search replies and mentions', scopes: SCOPES, scope: '24h',
@@ -2976,7 +3055,8 @@ function saveFilters() {
 // What differs from the defaults on a tab, as [{key, label}]: the chips under the bar.
 function activeOf(name) {
   const cfg = BARS[name], f = F[name], out = [];
-  if (cfg.scopes && f.scope !== cfg.scope) out.push({key: 'scope', label: cfg.scopes.find(o => o[0] === f.scope)[1]});
+  if (cfg.scopes && f.scope !== cfg.scope) out.push({key: 'scope', label: f.scope === 'away' ? 'Missed while away'
+    : cfg.scopes.find(o => o[0] === f.scope)[1]});
   for (const [key, label] of cfg.toggles) if (f[key]) out.push({key, label});
   const q = (f.q || '').trim();
   if (q) out.push({key: 'q', label: 'Search: ' + (q.length > 28 ? q.slice(0, 27) + '\u2026' : q)});
@@ -3025,15 +3105,15 @@ function buildBar(name) {
   }
   if (cfg.scopes) {  // a radio group: one tab stop, the arrow keys move and select
     const seg = el('div', {class: 'seg', role: 'radiogroup', 'aria-label': 'Time scope'});
-    cfg.scopes.forEach(([value, label], i) => {
+    cfg.scopes.forEach(([value, label]) => {
       const b = ui.seg[value] = el('button', {type: 'button', role: 'radio'}, label);
       b.addEventListener('click', () => setFilter(name, 'scope', value));
       b.addEventListener('keydown', e => {
-        const n = cfg.scopes.length;
+        const opts = cfg.scopes.map(o => o[0]).filter(v => !ui.seg[v].hidden), n = opts.length, i = opts.indexOf(value);
         const to = {ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: n - 1}[e.key];
         if (to === undefined) return;
         e.preventDefault();
-        const next = cfg.scopes[(to + n) % n][0];
+        const next = opts[(to + n) % n];
         setFilter(name, 'scope', next);
         ui.seg[next].focus();
       });
@@ -3073,6 +3153,7 @@ function syncBar(name) {
     b.setAttribute('aria-checked', String(value === f.scope));
     b.tabIndex = value === f.scope ? 0 : -1;
   }
+  if (ui.seg.away) ui.seg.away.hidden = !away;
   for (const [key, b] of Object.entries(ui.tog)) b.setAttribute('aria-pressed', String(f[key]));
   if (ui.more) ui.more.textContent = 'Filters (' + Object.keys(ui.tog).filter(key => f[key]).length + ')';
   drawActive(name);
