@@ -3153,7 +3153,7 @@ function syncBar(name) {
     b.setAttribute('aria-checked', String(value === f.scope));
     b.tabIndex = value === f.scope ? 0 : -1;
   }
-  if (ui.seg.away) ui.seg.away.hidden = !away;
+  if (ui.seg.away) ui.seg.away.hidden = !away && f.scope !== 'away';  // never hide the checked segment
   for (const [key, b] of Object.entries(ui.tog)) b.setAttribute('aria-pressed', String(f[key]));
   if (ui.more) ui.more.textContent = 'Filters (' + Object.keys(ui.tog).filter(key => f[key]).length + ')';
   drawActive(name);
