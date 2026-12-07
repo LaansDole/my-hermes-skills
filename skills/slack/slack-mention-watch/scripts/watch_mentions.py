@@ -30,6 +30,11 @@ subprocess env, so the file is the real source):
   SLACK_HOME_CHANNEL         alert delivery channel; matches in it are dropped
   SLACK_MENTION_LOOKBACK_MINS first-run lookback, default 60
   SLACK_MENTION_STATE_FILE   default ~/.hermes/scripts/.slack-mention-watch.json
+  SLACK_MENTION_CATCHUP_MINS a tick this many minutes after the previous one is a catch-up
+                             tick (wider paging, AWAY line, `catchups` record in the state
+                             file), default 240; 0 = off
+  SLACK_MENTION_DMS          plain direct messages (no @mention) as blocks: catchup (default,
+                             catch-up ticks only) | always | off
   HERMES_DOTENV              default ~/.hermes/.env
   SLACK_MENTION_JEV_SHADOW   1/true/yes = log Jev scores per new mention (needs TYPESAFE_API_KEY)
   SLACK_MENTION_JEV_LOG      default ~/.hermes/scripts/.slack-mention-jev.jsonl
@@ -74,6 +79,10 @@ REACT_DELAY_SECS = 60.0  # an instant reaction looks like a bot; wait this long 
 THREAD_MAX = 20     # messages of thread context per mention
 THREAD_TEXT_MAX = 600
 DIGEST_MAX = 12000  # chars; oldest thread lines dropped first, mentions always kept
+DIGEST_MAX_CATCHUP = 40000  # the same budget on a catch-up tick
+CATCHUP_MINS = 240.0
+CATCHUPS_MAX = 20   # catch-up records kept in the state file
+PAGING, PAGING_CATCHUP, PAGING_RECENT = (50, 5), (100, 10), (100, 3)  # (count, pages)
 WAKE_FALSE = '{"wakeAgent": false}'
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
 JEV_HI = 0.9  # ponytail: placeholder band until the shadow log says where to cut
@@ -162,8 +171,8 @@ def load_state(path, lookback_mins):
     try:
         with open(path) as f:
             s = json.load(f)
-        return {"last_ts": str(s["last_ts"]), "seen": list(s.get("seen", []))}
-    except (OSError, ValueError, KeyError):
+        return {**s, "last_ts": str(s["last_ts"]), "seen": list(s.get("seen", []))}
+    except (OSError, ValueError, KeyError, TypeError):
         return {"last_ts": f"{time.time() - lookback_mins * 60:.6f}", "seen": []}
 
 
@@ -181,29 +190,43 @@ def is_noise(m, uid):
             or bool(m.get("bot_id")))
 
 
-def search_mentions(token, uid, floor, count=50, pages=1):
-    out = []
+def search(token, query, floor, count, pages, warn=False):
+    """search.messages matches newer than `floor`, newest first. `warn`: say on stderr when
+    the page cap cut the read short."""
+    out, n = [], 0
     for page in range(1, pages + 1):
-        d = api("search.messages", token, query=f"<@{uid}>", sort="timestamp",
+        d = api("search.messages", token, query=query, sort="timestamp",
                 sort_dir="desc", count=count, page=page)
         msgs = d.get("messages", {})
         matches = msgs.get("matches", [])
-        for m in matches:
-            if float(m["ts"]) <= floor or is_noise(m, uid):
-                continue
-            ch = m.get("channel") or {}
-            out.append({
-                "channel_id": ch.get("id", ""),
-                "channel": "DM" if ch.get("is_im") else f"#{ch.get('name', '?')}",
-                "user": m.get("user"), "username": m.get("username"),
-                "ts": m["ts"], "text": m.get("text", ""), "thread_ts": m.get("thread_ts"),
-                "permalink": m.get("permalink", ""),
-            })
+        n += len(matches)
+        out += [m for m in matches if float(m["ts"]) > floor]
         # newest first: once a page reaches the floor, older pages can't matter
         if (not matches or float(matches[-1]["ts"]) <= floor
                 or page >= (msgs.get("paging") or {}).get("pages", 1)):
             break
+    else:
+        if warn:
+            print(f"{TAG} catch-up truncated at {n} results; older pings: use --since",
+                  file=sys.stderr)
     return out
+
+
+def item(m):
+    """A search match as the dict the rest of the script works on."""
+    ch = m.get("channel") or {}
+    return {
+        "channel_id": ch.get("id", ""),
+        "channel": "DM" if ch.get("is_im") else f"#{ch.get('name', '?')}",
+        "user": m.get("user"), "username": m.get("username"),
+        "ts": m["ts"], "text": m.get("text", ""), "thread_ts": m.get("thread_ts"),
+        "permalink": m.get("permalink", ""),
+    }
+
+
+def search_mentions(token, uid, floor, count=50, pages=1, warn=False):
+    return [item(m) for m in search(token, f"<@{uid}>", floor, count, pages, warn)
+            if not is_noise(m, uid)]
 
 
 def member_channels(token):
@@ -336,7 +359,7 @@ def digest_text(text, name):
     return render_text(text, name, THREAD_TEXT_MAX, unescape=True).replace("\n", "\n    ")
 
 
-def digest(new, name, token, uid, reacted=None, threads=None):
+def digest(new, name, token, uid, reacted=None, threads=None, away=None, budget=DIGEST_MAX):
     """Plain-text context block for the cron agent, oldest mention first."""
     items, threads = [], threads or {}
     for m in new:
@@ -356,7 +379,7 @@ def digest(new, name, token, uid, reacted=None, threads=None):
     z = now.strftime("%z")
     z = z[:-2] if z.endswith("00") else z  # +0700 -> +07, keep +0530
     top = (f"NEW MENTIONS: {len(new)}   (watched user: @{name(uid)})"
-           f"   now: {now.strftime('%a %Y-%m-%d %H:%M')} {z}")
+           f"   now: {now.strftime('%a %Y-%m-%d %H:%M')} {z}") + (f"\n{away}" if away else "")
 
     def render():
         blocks = [top]
@@ -367,7 +390,7 @@ def digest(new, name, token, uid, reacted=None, threads=None):
         return "\n\n".join(blocks)
 
     out = render()
-    while len(out) > DIGEST_MAX:
+    while len(out) > budget:
         threads = [t for _, t in items if not isinstance(t, str) and t]
         if not threads:
             break
@@ -561,9 +584,30 @@ def config():
     return uid, "history", env("SLACK_BOT_TOKEN")
 
 
-def mentions(uid, mode, token, bot_tok, floor, recent=False):
+def catchup_mins():
+    """Minutes without a tick that make the next one a catch-up tick; 0 = off."""
+    try:
+        mins = float(env("SLACK_MENTION_CATCHUP_MINS") or CATCHUP_MINS)
+    except ValueError:
+        return CATCHUP_MINS
+    return CATCHUP_MINS if mins < 0 else mins
+
+
+def dms_mode():
+    mode = (env("SLACK_MENTION_DMS") or "catchup").lower()
+    return mode if mode in ("catchup", "always", "off") else "catchup"
+
+
+def duration(secs):
+    """`3d 1h`, `5h 20m`, `45m`."""
+    m = int(secs // 60)
+    d, h = m // 1440, m % 1440 // 60
+    return f"{d}d {h}h" if d else f"{h}h {m % 60}m" if h else f"{m}m"
+
+
+def mentions(uid, mode, token, bot_tok, floor, paging=PAGING, warn=False):
     if mode == "search":
-        found = search_mentions(token, uid, floor, *((100, 3) if recent else (50, 1)))
+        found = search_mentions(token, uid, floor, *paging, warn)
     else:
         found = history_mentions(token, uid, floor)
     if found:
@@ -580,10 +624,14 @@ def run(dry_run=False, as_digest=False, do_react=False):
         raise SlackError("missing SLACK_MENTION_USER_ID/SLACK_ALLOWED_USERS or token")
     bot_tok = env("SLACK_BOT_TOKEN")
     state_path = _path("SLACK_MENTION_STATE_FILE", "~/.hermes/scripts/.slack-mention-watch.json")
+    existed = os.path.isfile(state_path)  # ponytail: an unreadable file counts as existing
     state = load_state(state_path, float(env("SLACK_MENTION_LOOKBACK_MINS") or 60))
-    started = time.time()
-    floor = float(state["last_ts"]) - OVERLAP_SECS
-    found = mentions(uid, mode, token, bot_tok, floor)
+    started, last = time.time(), float(state["last_ts"])
+    mins = catchup_mins()
+    catchup = existed and mins > 0 and started - last >= mins * 60
+    away = f"AWAY: {when(last)} -> {when(started)} ({duration(started - last)})" if catchup else None
+    floor = last - OVERLAP_SECS
+    found = mentions(uid, mode, token, bot_tok, floor, PAGING_CATCHUP if catchup else PAGING, True)
     seen = set(state["seen"])
     new = []
     for m in sorted(found, key=lambda m: float(m["ts"])):
@@ -603,13 +651,20 @@ def run(dry_run=False, as_digest=False, do_react=False):
     except Exception as e:
         print(f"{TAG} jev shadow failed: {type(e).__name__}", file=sys.stderr)
     if as_digest:
-        out = digest(new, name, token, uid, reacted, threads) if new else WAKE_FALSE
+        out = digest(new, name, token, uid, reacted, threads, away,
+                     DIGEST_MAX_CATCHUP if catchup else DIGEST_MAX) if new else WAKE_FALSE
     else:
-        out = "\n\n".join(fmt(m, name, token, reacted.get(f"{m['channel_id']}:{m['ts']}"))
-                          for m in new)
+        out = "\n\n".join(([away] if away and new else [])
+                          + [fmt(m, name, token, reacted.get(f"{m['channel_id']}:{m['ts']}"))
+                             for m in new])
     if not dry_run:
-        state["last_ts"] = f"{max(started, float(state['last_ts'])):.6f}"
+        state["last_ts"] = f"{max(started, last):.6f}"
         state["seen"] = state["seen"][-SEEN_MAX:]
+        if catchup:
+            old = state.get("catchups")
+            state["catchups"] = [*(old if isinstance(old, list) else []), {
+                "from": last, "to": started, "mentions": len(new), "dms": 0,
+                "keys": [f"{m['channel_id']}:{m['ts']}" for m in new]}][-CATCHUPS_MAX:]
         save_state(state_path, state)
     return out
 
@@ -620,7 +675,7 @@ def recent(hours):
     if not uid or not token:
         raise SlackError("missing SLACK_MENTION_USER_ID/SLACK_ALLOWED_USERS or token")
     bot_tok = env("SLACK_BOT_TOKEN")
-    found = mentions(uid, mode, token, bot_tok, time.time() - hours * 3600, recent=True)
+    found = mentions(uid, mode, token, bot_tok, time.time() - hours * 3600, PAGING_RECENT)
     uniq = {f"{m['channel_id']}:{m['ts']}": m for m in found}  # pages can overlap
     found = sorted(uniq.values(), key=lambda m: float(m["ts"]), reverse=True)[:RECENT_MAX]
     name = Names(bot_tok or token, uid)
@@ -650,6 +705,7 @@ def check():
         api("auth.test", rtok, _headers=rhdrs)
         rscopes = {k.lower(): v for k, v in rhdrs.items()}.get("x-oauth-scopes", "?")
     lines.append(f"react scope: {'yes' if 'reactions:write' in rscopes else 'no'}")
+    lines += [f"catch-up after: {catchup_mins():g} min", f"dms: {dms_mode()}"]
     return "\n".join(lines)
 
 

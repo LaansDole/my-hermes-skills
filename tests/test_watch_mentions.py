@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import tempfile
 import unittest
 import urllib.error
@@ -116,7 +117,9 @@ class Base(unittest.TestCase):
         dotenv = d / ".env"
         dotenv.write_text(f"SLACK_ALLOWED_USERS={UID},U9OTHER\nSLACK_BOT_TOKEN=xoxb-bot\n")
         self.env = {"HERMES_DOTENV": str(dotenv), "SLACK_MENTION_STATE_FILE": str(self.state),
-                    "SLACK_USER_READ_TOKEN": "xoxp-user", "TZ": "UTC"}
+                    "SLACK_USER_READ_TOKEN": "xoxp-user", "TZ": "UTC",
+                    # the fixtures use last_ts 1000: without this every tick is a catch-up tick
+                    "SLACK_MENTION_CATCHUP_MINS": "0"}
         self.addCleanup(wm.time.tzset)  # runs after os.environ is restored
         patches = [mock.patch.dict(os.environ, self.env, clear=True),
                    mock.patch.object(wm.time, "sleep")]
@@ -1077,6 +1080,188 @@ class JevShadow(Base):
         [line] = err.splitlines()
         self.assertTrue(line.startswith("[slack-mention-watch] {"), line)
         self.assertEqual(json.loads(line.split(" ", 1)[1])["jev_emoji"], "eyes")
+
+
+def query_of(req):
+    return {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(req.full_url).query).items()}
+
+
+def dm(ts, user="U1CAROL", text="ping", cid="D1CAROL", **kw):
+    """A search match in a DM, as `is:dm` returns it."""
+    return match(ts, user=user, text=text, channel={"id": cid, "is_im": True, "name": user},
+                 permalink=f"https://x/archives/{cid}/p{ts}", **kw)
+
+
+class CatchUpBase(Base):
+    NAMES = {"ok": True, "user": {"profile": {"display_name": "alice"}}}
+    AWAY_RE = r"^AWAY: (.+?) -> (.+?) \((.+?)\)$"
+
+    def setUp(self):
+        super().setUp()
+        del os.environ["SLACK_MENTION_CATCHUP_MINS"]  # default: 240
+        self.now = wm.time.time()
+        self.write_state(f"{self.now - 5 * 3600:.6f}", [])
+
+    def ts(self, hours_ago):
+        return f"{self.now - hours_ago * 3600:.6f}"
+
+    def routes(self, mentions=(), dms=(), mpims=(), **more):
+        def search(req):
+            q = query_of(req)["query"]
+            hits = dms if q.startswith("is:dm") else mpims if q.startswith("is:mpim") else mentions
+            return search_payload(*hits)
+        return {"search.messages": search, "users.info": self.NAMES,
+                "conversations.replies": {"ok": True, "messages": []}, **more}
+
+    def run_err(self, fake, *argv):
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code, out = self.run_main(fake, *argv)
+        return code, out, err.getvalue()
+
+
+class StateKeys(Base):
+    def test_unknown_keys_survive_a_tick(self):
+        self.state.write_text(json.dumps({"last_ts": "1000.0", "seen": [], "catchups": [{"to": 1}],
+                                          "other": {"a": 1}}))
+        self.run_main(FakeSlack({"search.messages": search_payload()}))
+        st = self.read_state()
+        self.assertEqual((st["catchups"], st["other"]), ([{"to": 1}], {"a": 1}))
+        self.assertGreater(float(st["last_ts"]), 1000.0)
+
+    def test_state_that_is_not_an_object_falls_back(self):
+        self.state.write_text("[1, 2]")
+        code, _ = self.run_main(FakeSlack({"search.messages": search_payload()}))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.read_state()["seen"], [])
+
+
+class Paging(CatchUpBase):
+    def paged(self, total_pages, ts_of):
+        def route(req):
+            q = query_of(req)
+            if not q["query"].startswith("<@"):
+                return search_payload()
+            self.counts.add(q["count"])
+            return {"ok": True, "messages": {"matches": [match(ts_of(int(q["page"])))],
+                                             "paging": {"pages": total_pages}}}
+        self.counts = set()
+        return FakeSlack({"search.messages": route, "users.info": self.NAMES})
+
+    def mention_calls(self, fake):
+        return sum(1 for r in fake.requests if "search.messages" in r.full_url
+                   and query_of(r)["query"].startswith("<@"))
+
+    def test_normal_tick_reads_up_to_five_pages_of_fifty(self):
+        self.write_state(f"{self.now - 600:.6f}", [])
+        fake = self.paged(9, lambda page: self.ts(0.01 * page))
+        _, out, err = self.run_err(fake)
+        self.assertEqual((self.mention_calls(fake), self.counts), (5, {"50"}))
+        self.assertEqual(out.count("Slack mention"), 5)
+        self.assertIn("[slack-mention-watch] catch-up truncated at 5 results; older pings: use --since", err)
+        self.assertGreater(float(self.read_state()["last_ts"]), self.now - 60)  # still advanced
+
+    def test_normal_tick_stops_at_the_floor(self):
+        self.write_state(f"{self.now - 600:.6f}", [])
+        fake = self.paged(9, lambda page: self.ts(0.01 if page == 1 else 3))
+        _, out, err = self.run_err(fake)
+        self.assertEqual(self.mention_calls(fake), 2)
+        self.assertEqual(err, "")
+
+    def test_catchup_tick_reads_up_to_ten_pages_of_a_hundred(self):
+        fake = self.paged(30, lambda page: self.ts(0.01 * page))
+        _, out, err = self.run_err(fake)
+        self.assertEqual((self.mention_calls(fake), self.counts), (10, {"100"}))
+        self.assertIn("catch-up truncated at 10 results", err)
+
+    def test_recent_stays_quiet_at_its_cap(self):
+        fake = self.paged(9, lambda page: self.ts(0.01 * page))
+        _, _, err = self.run_err(fake, "--recent")
+        self.assertEqual((self.mention_calls(fake), err), (3, ""))
+
+
+class CatchUp(CatchUpBase):
+    def setUp(self):
+        super().setUp()
+        os.environ["SLACK_MENTION_DMS"] = "off"
+
+    def test_digest_second_line_is_the_away_window(self):
+        _, out = self.run_main(FakeSlack(self.routes([match(self.ts(1))])), "--digest")
+        lines = out.splitlines()
+        self.assertTrue(lines[0].startswith("NEW MENTIONS: 1"))
+        m = re.search(self.AWAY_RE, out, re.M)
+        self.assertEqual(m.group(0), lines[1])
+        self.assertEqual(m.group(1), wm.when(self.now - 5 * 3600))
+        self.assertEqual(m.group(3), "5h 0m")
+        self.assertEqual(lines[2], "")
+        self.assertTrue(lines[3].startswith("### Mention 1 -- #general"))
+
+    def test_alert_mode_first_line_is_the_away_window(self):
+        _, out = self.run_main(FakeSlack(self.routes([match(self.ts(1))])))
+        self.assertRegex(out.splitlines()[0], self.AWAY_RE)
+        self.assertIn("Slack mention in #general", out)
+
+    def test_short_gap_is_no_catchup(self):
+        self.write_state(f"{self.now - 239 * 60:.6f}", [])
+        _, out = self.run_main(FakeSlack(self.routes([match(self.ts(1))])), "--digest")
+        self.assertNotIn("AWAY:", out)
+        self.assertNotIn("catchups", self.read_state())
+
+    def test_zero_turns_it_off(self):
+        os.environ["SLACK_MENTION_CATCHUP_MINS"] = "0"
+        _, out = self.run_main(FakeSlack(self.routes([match(self.ts(1))])), "--digest")
+        self.assertNotIn("AWAY:", out)
+
+    def test_first_run_without_a_state_file_is_no_catchup(self):
+        self.state.unlink()
+        os.environ["SLACK_MENTION_LOOKBACK_MINS"] = "600"
+        _, out = self.run_main(FakeSlack(self.routes([match(self.ts(1))])), "--digest")
+        self.assertIn("NEW MENTIONS: 1", out)
+        self.assertNotIn("AWAY:", out)
+
+    def test_nothing_new_keeps_the_gate_but_records_the_catchup(self):
+        _, out = self.run_main(FakeSlack(self.routes()), "--digest")
+        self.assertEqual(out, '{"wakeAgent": false}\n')
+        rec, = self.read_state()["catchups"]
+        self.assertAlmostEqual(rec["from"], self.now - 5 * 3600, delta=1)
+        self.assertAlmostEqual(rec["to"], self.now, delta=5)
+        self.assertEqual((rec["mentions"], rec["dms"], rec["keys"]), (0, 0, []))
+
+    def test_record_lists_the_new_keys_and_is_capped(self):
+        old = [{"from": i, "to": i + 1, "mentions": 0, "dms": 0, "keys": []} for i in range(25)]
+        self.state.write_text(json.dumps({"last_ts": self.ts(5), "seen": [], "catchups": old}))
+        t = self.ts(1)
+        self.run_main(FakeSlack(self.routes([match(t)])), "--digest")
+        recs = self.read_state()["catchups"]
+        self.assertEqual(len(recs), wm.CATCHUPS_MAX)
+        self.assertEqual((recs[-1]["mentions"], recs[-1]["keys"]), (1, [f"C1:{t}"]))
+        self.assertEqual(recs[0]["from"], 6)
+
+    def test_dry_run_records_nothing(self):
+        before = self.state.read_text()
+        _, out = self.run_main(FakeSlack(self.routes([match(self.ts(1))])), "--digest", "--dry-run")
+        self.assertIn("AWAY:", out)
+        self.assertEqual(self.state.read_text(), before)
+
+    def test_durations(self):
+        for secs, text in ((45 * 60, "45m"), (5 * 3600 + 20 * 60, "5h 20m"),
+                           (3 * 86400 + 3600 + 59, "3d 1h"), (86400, "1d 0h"), (20, "0m")):
+            self.assertEqual(wm.duration(secs), text)
+
+    def test_catchup_raises_the_thread_budget(self):
+        many = [{"ts": self.ts(2 + i / 1000), "user": "U2BOB", "text": f"line{i:03d} " + "x" * 700}
+                for i in range(1, 40)]
+        routes = self.routes([match(self.ts(1))], **{"conversations.replies": {"ok": True, "messages": many}})
+        _, out = self.run_main(FakeSlack(routes), "--digest")
+        self.assertGreater(len(out), wm.DIGEST_MAX)
+        self.assertLessEqual(len(out), wm.DIGEST_MAX_CATCHUP + 1)
+
+    def test_check_prints_the_catchup_settings(self):
+        fake = FakeSlack(self.routes(), headers={"x-oauth-scopes": "search:read"})
+        _, out = self.run_main(fake, "--check")
+        self.assertIn("catch-up after: 240 min\n", out)
+        self.assertIn("dms: off\n", out)
+
 
 
 if __name__ == "__main__":
