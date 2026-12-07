@@ -2,6 +2,38 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:` in SKILL.md and add a matching section; the release workflow publishes it.
 
+## [2.17.0] - 2026-12-07
+
+### Added
+- Away catch-up. The first tick at least `SLACK_MENTION_CATCHUP_MINS` (default 240, `0` = off)
+  after the last one is a catch-up tick: the search pages 100 x 10 (1000 results) instead of
+  50 x 5, a cut list says so on stderr (`catch-up truncated at <n> results; older pings: use
+  --since`), the digest gets an `AWAY: <from> -> <to> (<duration>)` line under its header (the
+  alert as its first line) when there is something new and may be 40000 characters long, and
+  the window is recorded in the state file as `catchups: [{from, to, mentions, dms, keys}]`
+  (the last 20; not on `--dry-run`).
+- Unanswered direct messages. `SLACK_MENTION_DMS` = `catchup` (default: on catch-up ticks),
+  `always` or `off`. Search mode only (`is:dm` / `is:mpim` through `search.messages`, no new
+  API method). One block per conversation, `Kind: direct message (<k> unanswered)`, source
+  `DM` or `Group DM`; bots, apps, ignored users, the home channel and conversations you
+  answered are left out.
+- `--since WHEN` (epoch seconds or `YYYY-MM-DD[THH:MM]`, local time): every mention since then,
+  newest first, at most 200. `--dms` adds the unanswered direct messages to `--since` and
+  `--recent`. Both are read only and never touch the state.
+- `--check` prints `catch-up after: <mins> min` and `dms: <mode>`.
+- Dashboard: a "While you were away" line under the header for 7 days after a catch-up (window,
+  notifications, how many are not dealt with, "Show what I missed", "Dismiss"); an "Away" time
+  scope on Notifications; "While away" and "Direct message" chips and a `Group DM` pill on
+  rows; a "Catch-up" chip with the window on Bot replies runs and Activity rows; "Paused since
+  <time> (<duration>)" and a click-only "What's waiting?" button on a paused job.
+- Dashboard API: `away` in `GET /api/status`, `GET /api/mentions?away=1`,
+  `POST /api/waiting?job=<id>` (runs `watch_mentions.py --since <paused at> --dms`); `away` on
+  runs, mentions and activity items, `dm` on mentions. `--check` lists the watcher state file.
+
+### Changed
+- The state file keeps keys it does not know when it is rewritten.
+- Activity table: the last column is "Detail" (the error, and the catch-up window).
+
 ## [2.16.0] - 2026-12-03
 
 ### Added

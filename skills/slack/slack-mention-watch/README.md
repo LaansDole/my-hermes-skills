@@ -19,10 +19,16 @@ for each new mention while you're away. Python stdlib only.
 ## Use
 
 - Ask Hermes "any Slack pings today?" -- it runs `watch_mentions.py --recent 24`.
+- After a break: `watch_mentions.py --since 2026-12-04 --dms` lists every mention since then
+  plus the direct messages still waiting for an answer (read only, no state).
 - `/pings`: a `quick_commands` exec entry in `~/.hermes/config.yaml` that runs the script without
   the LLM (snippet in `SKILL.md`).
 - Away alerts: a `hermes cron create "every 5m" ... --no-agent --deliver slack` job; silent when
   nothing is new (wrapper + command in `SKILL.md`).
+- Away catch-up: the first tick after a pause or a powered-off machine (4 h without a tick,
+  `SLACK_MENTION_CATCHUP_MINS`) pages the search wider, adds unanswered direct messages
+  (`SLACK_MENTION_DMS`), prints an `AWAY: <from> -> <to> (<duration>)` line and records the
+  window; the dashboard shows it as "While you were away" (details in `SKILL.md`).
 - Triage digest: instead of verbatim alerts, `watch_mentions.py --digest` feeds new mentions plus
   their threads (each line dated with weekday) to an LLM cron agent that sorts them into action
   plan / review / reply / no action; no LLM run when nothing is new. Thread context needs the user

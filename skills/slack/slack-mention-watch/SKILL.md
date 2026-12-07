@@ -1,7 +1,7 @@
 ---
 name: slack-mention-watch
 description: Use when the user asks about Slack pings, mentions or what they missed, wants @mention alerts or a triaged digest while away, or asks to start/stop/open the mention dashboard (local UI server); can opt-in auto-react (:eyes: to questions, :raised_hands: to thanks) and opt-in start a background read-only review agent for PRs it is asked to review.
-version: 2.16.0
+version: 2.17.0
 author: LaansDole
 license: MIT
 metadata:
@@ -45,6 +45,11 @@ unchanged; switch to `execute_code`.
 - Relay the output as-is. It lists every mention in the window, newest first (max 50), and
   never touches the background job's state. With none it prints `No @<name> mentions in the last N h.`
 - **Never claim you can't see Slack** -- this script is how you see it.
+- After a longer absence ("what did I miss since Friday?"): `--since 2026-12-04` (or
+  `--since 2026-12-04T18:00`, or epoch seconds; local time) lists every mention since then,
+  newest first, at most 200. Add `--dms` (also with `--recent`) to include direct-message and
+  group-DM conversations still waiting for your answer. Both are read only and never touch the
+  background job's state.
 
 ## On demand: start the dashboard (local UI server)
 
@@ -540,6 +545,33 @@ the raw digest; the exit code is always `watch_mentions.py`'s.
 
 Agent binaries are looked up on PATH, then in `~/.local/bin`.
 
+## Away catch-up
+
+When the background job was paused or the machine was off, the first tick afterwards is a
+**catch-up tick**: the state file exists and the last tick is at least
+`SLACK_MENTION_CATCHUP_MINS` (default 240, `0` = off) old. Nothing has to be set up; pausing the
+cron job and resuming it is enough.
+
+A catch-up tick:
+
+- pages the search wider (100 per page, up to 10 pages = 1000 results); if even that is cut it
+  says so on stderr
+  (`catch-up truncated at <n> results; older pings: use --since`),
+- adds the direct-message and group-DM conversations that still wait for your answer
+  (`SLACK_MENTION_DMS`: `catchup` = only on a catch-up tick (default), `always` = on every tick,
+  `off` = never). Needs search mode (`SLACK_USER_READ_TOKEN`); messages from bots and apps, from
+  ignored users and in the home channel are dropped, and a conversation where you wrote last is
+  not waiting. One block per conversation: `Kind: direct message (<k> unanswered)` and the
+  messages as `Thread (<k> messages):`,
+- adds one line under the header of the digest (first line of the alert), only when there is
+  something new: `AWAY: <from> -> <to> (<duration>)`, for example
+  `AWAY: Thu 2026-12-03 19:35 -> Sun 2026-12-06 20:52 (3d 1h)`. A digest prompt can use it to
+  open the reply with "While you were away" and to group by urgency,
+- records the window in the state file: `catchups: [{from, to, mentions, dms, keys}]`, the last
+  20. The dashboard reads it (banner, "Away" scope, labels); `--dry-run` records nothing.
+
+A catch-up digest may carry up to 40000 characters of context instead of the usual cap.
+
 ## Dashboard
 
 `scripts/dashboard.py` serves one local page with everything in one place: the mentions the bot
@@ -566,15 +598,24 @@ or `slack_mention_watch_cron.py`, or a name starting with `slack-mention`. `--jo
 
 | Tab | Source | Shows |
 | --- | --- | --- |
-| Notifications | cron sessions in `~/.hermes/state.db` | Mentions the bot received in the last 24 h / 3 d / 7 d / 2 weeks, deduped by permalink, with their `Reacted:` and `review:` lines, a "dealt with" checkbox and a "Follow up" panel per row. Each row has the sender's initials avatar, a coloured source pill (`#channel`, `DM`, and `Jira KEY` / `Linear KEY` / `PR repo#N` when the text names one) and an "Asks you" chip. Slack links, `code` and code fences are rendered; text longer than four lines is cut with a "Show more" button. "Fetch live from Slack" runs `watch_mentions.py --recent <hours>` on click only (never on load or refresh) and shows its output. Filters: search, "Asks you only", "Hide done". |
-| Bot replies | same sessions | Each run that woke the model: date, model, the reply sent to Slack (or a Silent chip) and the mentions that run was given ("2 mentions: Bob, Eve"). Each run has its own "dealt with" checkbox and "Follow up" panel, and so has every mention inside it. Search; "Show silent", "Hide done", "Has follow-up" filters. |
+| Notifications | cron sessions in `~/.hermes/state.db` | Mentions the bot received in the last 24 h / 3 d / 7 d / 2 weeks, deduped by permalink, with their `Reacted:` and `review:` lines, a "dealt with" checkbox and a "Follow up" panel per row. Each row has the sender's initials avatar, a coloured source pill (`#channel`, `DM`, `Group DM`, and `Jira KEY` / `Linear KEY` / `PR repo#N` when the text names one) and an "Asks you" chip. A direct-message conversation has a "Direct message" chip and its count of unanswered messages; an item of the newest catch-up has a "While away" chip. Slack links, `code` and code fences are rendered; text longer than four lines is cut with a "Show more" button. "Fetch live from Slack" runs `watch_mentions.py --recent <hours>` on click only (never on load or refresh) and shows its output. Filters: search, "Asks you only", "Hide done"; while a catch-up is recorded the time scope has a fifth segment, "Away": the items of the newest catch-up. |
+| Bot replies | same sessions | Each run that woke the model: date, model, the reply sent to Slack (or a Silent chip) and the mentions that run was given ("2 mentions: Bob, Eve"). A run whose input had an `AWAY:` line has a "Catch-up" chip and its window. Each run has its own "dealt with" checkbox and "Follow up" panel, and so has every mention inside it. Search; "Show silent", "Hide done", "Has follow-up" filters. |
 | Follow-ups | the triage file, plus the sessions named in notifications and bot replies | Every Ask and every agent session, grouped into threads (one per session; a follow-up of a follow-up joins its thread), newest activity first; the count is the threads that are not done. Each thread: one "dealt with" checkbox for all its turns, an ASK / AGENT / MIXED / AUTO chip, a status chip, a link back to the root source, the resume command once, then the turns oldest first: your text, status, and the answer or final report. The Slack context that went along shows once per thread when every turn had the same, else per turn. A thread is in the time scope when any turn (for an auto thread, its session's last run) is. "Hide done", "Running only", "Agent only" filters. |
-| Activity | `~/.hermes/cron/executions.db` | Counts and a table: nothing new (gate suppressed the run), sent, error, missed. |
+| Activity | `~/.hermes/cron/executions.db` | Counts and a table: nothing new (gate suppressed the run), sent, error, missed. The run that made a catch-up tick is labelled "Catch-up" with its window. |
 | Reviews | `review_spawn.py --sessions` | The review session table. |
 
 The status bar and the open tab refresh every 30 s. A mention only appears under Notifications
 once a digest run carried it; in alert mode (`--no-agent`) there are no cron sessions, so use the
 live fetch there.
+
+Away catch-up on the page (see "Away catch-up"): for 7 days after a catch-up a line under the
+header says "While you were away", the window, how many notifications it brought and how many
+are not dealt with, with "Show what I missed" (the "Away" scope) and "Dismiss". A paused job
+shows "Paused since <time> (<duration>)" and a "What's waiting?" button: on a click only, it
+runs the read-only `watch_mentions.py --since <paused at> --dms` and shows the output.
+`GET /api/status` carries `away: {from, to, duration, mentions, dms, notifications, open,
+dismissed, key}` (or `null`), `GET /api/mentions?away=1` its items, and `POST /api/waiting?job=<id>`
+is the button.
 
 Every tab has a sticky filter bar under the tabs: search, a time-scope segmented control,
 toggle chips for the state filters, and on the right the tally ("7 of 365") and the tab's action.
@@ -789,7 +830,10 @@ Covered by `tests/test_review_spawn.py`.
 `dashboard.py` never writes to Slack. Its own Slack calls are read-only and happen only when you
 send a follow-up with "Include Slack thread and images" ticked: `conversations.replies` and
 image downloads from `files.slack.com` with the user token (redirects refused, so the token goes
-nowhere else). "Fetch live from Slack" runs the read-only `watch_mentions.py --recent`. It opens
+nowhere else). "Fetch live from Slack" runs the read-only `watch_mentions.py --recent`, and
+"What's waiting?" the read-only `watch_mentions.py --since <paused at> --dms` (argv list, no
+shell, 120 s, same CSRF and loopback checks as every POST). The watcher's state file is only
+read. Dismissing the away line writes one "dealt with" mark to the triage file. It opens
 `state.db` and `executions.db` read-only
 (`file:<path>?mode=ro`) and never edits `jobs.json`. Its writes are `hermes cron
 pause|resume|create|remove` (argv lists, no shell), only for a watched job or that job's
@@ -824,6 +868,8 @@ Settings come from the process env, then `~/.hermes/.env` directly.
 | `SLACK_MENTION_USER_ID` | owner of `SLACK_USER_READ_TOKEN` (`auth.test`), else first id in `SLACK_ALLOWED_USERS` |
 | `SLACK_MENTION_LOOKBACK_MINS` | `60` (first background run only) |
 | `SLACK_MENTION_IGNORE_USERS` | empty; comma list of extra author ids to drop (bot user always dropped) |
+| `SLACK_MENTION_CATCHUP_MINS` | `240`; a tick this many minutes after the last one is a catch-up tick (`0` = off) |
+| `SLACK_MENTION_DMS` | `catchup`; unanswered direct messages on catch-up ticks only, `always` = every tick, `off` = never (search mode only) |
 | `SLACK_HOME_CHANNEL` | alert channel; matches in it are dropped |
 | `SLACK_MENTION_STATE_FILE` | `~/.hermes/scripts/.slack-mention-watch.json` (chmod 600) |
 | `HERMES_DOTENV` | `~/.hermes/.env` |
