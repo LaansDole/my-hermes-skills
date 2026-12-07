@@ -1263,6 +1263,192 @@ class CatchUp(CatchUpBase):
         self.assertIn("dms: off\n", out)
 
 
+def users(req):
+    """users.info by id: one app user, one bot user, everyone else a person."""
+    u = query_of(req)["user"]
+    return {"ok": True, "user": {"profile": {"display_name": u.lower()},
+                                 "is_app_user": u == "U0TICKETS", "is_bot": u == "U0CALBOT"}}
+
+
+class DmBase(CatchUpBase):
+    def routes(self, mentions=(), dms=(), mpims=(), **more):
+        return super().routes(mentions, dms, mpims, **{"users.info": users, **more})
+
+    def queries(self, fake):
+        return [query_of(r)["query"] for r in fake.requests if "search.messages" in r.full_url]
+
+
+class Dms(DmBase):
+
+    def test_one_block_per_conversation_with_the_unanswered_messages(self):
+        old, new = self.ts(3), self.ts(1)
+        fake = FakeSlack(self.routes(dms=[dm(new, text="second &amp; last"), dm(old, text="first")]))
+        _, out = self.run_main(fake, "--digest", "--react")
+        lines = out.splitlines()
+        self.assertTrue(lines[0].startswith("NEW MENTIONS: 1 "))
+        self.assertRegex(lines[1], self.AWAY_RE)
+        self.assertEqual(lines[3], f"### Mention 1 -- DM -- from carol at {wm.when(new)}")
+        self.assertEqual(lines[4:8], [f"Permalink: https://x/archives/D1CAROL/p{new}",
+                                      "Mention: second & last",
+                                      "Kind: direct message (2 unanswered)", "Thread (2 messages):"])
+        self.assertRegex(lines[8], r"^\[\w{3} \d\d-\d\d \d\d:\d\d\] carol: first$")
+        self.assertTrue(lines[9].endswith("carol: second & last"))
+        self.assertNotIn("Reacted:", out)
+        # a DM is never reacted to and has no thread to fetch
+        self.assertFalse({"reactions.add", "conversations.replies"} & set(fake.methods()))
+        after = wm.datetime.fromtimestamp(self.now - 5 * 3600 - wm.OVERLAP_SECS - 86400)
+        self.assertEqual(self.queries(fake), [f"<@{UID}>", f"is:dm after:{after:%Y-%m-%d}",
+                                              f"is:mpim after:{after:%Y-%m-%d}"])
+
+    def test_own_reply_answers_what_came_before_it(self):
+        fake = FakeSlack(self.routes(dms=[dm(self.ts(1), text="still there?"),
+                                          dm(self.ts(2), user=UID, text="on it"),
+                                          dm(self.ts(3), text="can you look")]))
+        _, out = self.run_main(fake, "--digest")
+        self.assertIn("Kind: direct message (1 unanswered)", out)
+        self.assertNotIn("can you look", out)
+        self.assertNotIn("on it", out)
+
+    def test_answered_conversation_is_no_block(self):
+        fake = FakeSlack(self.routes(dms=[dm(self.ts(1), user=UID, text="done"), dm(self.ts(2))]))
+        _, out = self.run_main(fake, "--digest")
+        self.assertEqual(out, '{"wakeAgent": false}\n')
+
+    def test_apps_bots_home_channel_and_ignored_users_are_dropped(self):
+        os.environ.update(SLACK_HOME_CHANNEL="D0HOME", SLACK_MENTION_IGNORE_USERS="U3IGNORED")
+        fake = FakeSlack(self.routes(dms=[
+            dm(self.ts(1.0), user="U0TICKETS", cid="D2", text="ticket assigned"),   # users.info: app
+            dm(self.ts(1.1), user="U0CALBOT", cid="D3", text="meeting soon"),       # users.info: bot
+            dm(self.ts(1.2), cid="D4", bot_id="B1", text="from a bot id"),
+            dm(self.ts(1.3), cid="D5", subtype="bot_message", text="bot message"),
+            dm(self.ts(1.4), cid="D0HOME", text="alert copy"),
+            dm(self.ts(1.5), user="U3IGNORED", cid="D6", text="ignored"),
+            dm(self.ts(1.6), user=BOT_UID, cid="D7", text="the bot itself"),
+            dm(self.ts(1.7), cid="D8", text="a person")]))
+        _, out = self.run_main(fake, "--digest")
+        self.assertTrue(out.startswith("NEW MENTIONS: 1 "))
+        self.assertIn("Mention: a person", out)
+
+    def test_dm_that_mentions_is_only_the_mention(self):
+        t = self.ts(1)
+        both = dm(t, text=f"<@{UID}> hello")
+        fake = FakeSlack(self.routes(mentions=[both], dms=[both]))
+        _, out = self.run_main(fake, "--digest")
+        self.assertTrue(out.startswith("NEW MENTIONS: 1 "))
+        self.assertNotIn("Kind: direct message", out)
+
+    def test_group_dm(self):
+        g = match(self.ts(1), text="lunch?", channel={"id": "G1", "name": "mpdm-carol--dave-1"})
+        _, out = self.run_main(FakeSlack(self.routes(mpims=[g])), "--digest")
+        self.assertIn("### Mention 1 -- Group DM -- from carol at", out)
+        self.assertIn("Kind: direct message (1 unanswered)", out)
+
+    def test_mentions_and_dms_are_ordered_by_time(self):
+        fake = FakeSlack(self.routes(mentions=[match(self.ts(1))], dms=[dm(self.ts(2))]))
+        _, out = self.run_main(fake, "--digest")
+        self.assertLess(out.index("### Mention 1 -- DM"), out.index("### Mention 2 -- #general"))
+
+    def test_seen_dedupe_and_the_catchup_record(self):
+        old, new = self.ts(3), self.ts(1)
+        routes = self.routes(mentions=[match(self.ts(2))], dms=[dm(new), dm(old)])
+        self.run_main(FakeSlack(routes), "--digest")
+        st = self.read_state()
+        self.assertLessEqual({f"D1CAROL:{old}", f"D1CAROL:{new}"}, set(st["seen"]))
+        rec = st["catchups"][-1]
+        self.assertEqual((rec["mentions"], rec["dms"]), (1, 1))
+        self.assertEqual(sorted(rec["keys"]), sorted([f"C1:{self.ts(2)}", f"D1CAROL:{new}"]))
+        os.environ["SLACK_MENTION_DMS"] = "always"  # the next (normal) tick finds the same messages
+        _, out = self.run_main(FakeSlack(routes), "--digest")
+        self.assertEqual(out, '{"wakeAgent": false}\n')
+
+    def test_alert_mode(self):
+        _, out = self.run_main(FakeSlack(self.routes(dms=[dm(self.ts(1), text="two"), dm(self.ts(2))])))
+        self.assertIn("Slack mention in DM from carol at", out)
+        self.assertIn("> two\n", out)
+        self.assertIn("Kind: direct message (2 unanswered)", out)
+
+    def test_modes(self):
+        recent_state = f"{self.now - 600:.6f}"
+        for mode, last_ts, asked in (("off", self.ts(5), False), (None, recent_state, False),
+                                     ("catchup", self.ts(5), True), ("always", recent_state, True),
+                                     ("nonsense", recent_state, False)):
+            with self.subTest(mode=mode, asked=asked):
+                os.environ.pop("SLACK_MENTION_DMS", None)
+                if mode:
+                    os.environ["SLACK_MENTION_DMS"] = mode
+                self.write_state(last_ts, [])
+                fake = FakeSlack(self.routes())
+                self.run_main(fake, "--digest")
+                self.assertEqual(any(q.startswith("is:") for q in self.queries(fake)), asked)
+
+    def test_history_mode_has_no_dms(self):
+        del os.environ["SLACK_USER_READ_TOKEN"]
+        fake = FakeSlack({"conversations.list": {"ok": True, "channels": []}})
+        code, out = self.run_main(fake, "--digest")
+        self.assertEqual((code, out), (0, '{"wakeAgent": false}\n'))
+        self.assertNotIn("search.messages", fake.methods())
+
+
+class Since(DmBase):
+    def frozen(self):
+        return (self.state.read_text(), self.state.stat().st_mtime_ns)
+
+    def test_mentions_newest_first_and_no_state(self):
+        before = self.frozen()
+        floor = self.now - 50 * 3600
+        fake = FakeSlack(self.routes(mentions=[match(self.ts(1)), match(self.ts(30)), match(self.ts(60))],
+                                     dms=[dm(self.ts(2))]))
+        code, out = self.run_main(fake, "--since", f"{floor:.3f}")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.splitlines()[0],
+                         f"Since {wm.when(floor)}: 2 mentions, 0 direct-message conversations")
+        self.assertEqual(out.count("Slack mention in"), 2)
+        self.assertLess(out.index(f"p{self.ts(1)}"), out.index(f"p{self.ts(30)}"))
+        self.assertNotIn("AWAY:", out)
+        self.assertEqual(self.queries(fake), [f"<@{UID}>"])  # no --dms: no DM search
+        self.assertEqual(self.frozen(), before)
+
+    def test_dms_section(self):
+        before = self.frozen()
+        floor = self.now - 50 * 3600
+        fake = FakeSlack(self.routes(mentions=[match(self.ts(1))],
+                                     dms=[dm(self.ts(2), text="b"), dm(self.ts(3), text="a"),
+                                          dm(self.ts(4), cid="D9", user="U2DAVE", username="dave")]))
+        _, out = self.run_main(fake, "--since", f"{floor:.3f}", "--dms")
+        self.assertEqual(out.splitlines()[0],
+                         f"Since {wm.when(floor)}: 1 mentions, 2 direct-message conversations")
+        self.assertLess(out.index("Slack mention in #general"), out.index("\nDirect messages\n"))
+        tail = out[out.index("\nDirect messages\n"):]
+        self.assertLess(tail.index("from carol"), tail.index("from dave"))  # newest first
+        self.assertIn("Kind: direct message (2 unanswered)", tail)
+        self.assertEqual(self.frozen(), before)
+
+    def test_date_and_datetime_values(self):
+        day = wm.datetime.fromtimestamp(self.now - 2 * 86400)
+        for value, f in ((f"{day:%Y-%m-%d}", "%Y-%m-%d"), (f"{day:%Y-%m-%dT%H:%M}", "%Y-%m-%dT%H:%M")):
+            _, out = self.run_main(FakeSlack(self.routes()), "--since", value)
+            want = wm.datetime.strptime(value, f)
+            self.assertEqual(out, f"Since {want:%a %Y-%m-%d %H:%M}: 0 mentions,"
+                                  " 0 direct-message conversations\n")
+
+    def test_bad_value_is_a_usage_error(self):
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            self.run_main(FakeSlack(self.routes()), "--since", "yesterday")
+
+    def test_caps_at_two_hundred(self):
+        many = [match(f"{self.now - 60 - i:.6f}") for i in range(230)]
+        _, out = self.run_main(FakeSlack(self.routes(mentions=many)), "--since", f"{self.now - 3600:.0f}")
+        self.assertEqual(out.count("Slack mention in"), wm.SINCE_MAX)
+
+    def test_recent_takes_dms_too(self):
+        fake = FakeSlack(self.routes(mentions=[match(self.ts(1))], dms=[dm(self.ts(2))]))
+        _, out = self.run_main(fake, "--recent", "6", "--dms")
+        self.assertLess(out.index("Slack mention in #general"), out.index("\nDirect messages\n"))
+        self.assertIn("Kind: direct message (1 unanswered)", out)
+        _, out = self.run_main(FakeSlack(self.routes(dms=[dm(self.ts(2))])), "--recent", "6")
+        self.assertNotIn("Direct messages", out)
+
+
 
 if __name__ == "__main__":
     unittest.main()

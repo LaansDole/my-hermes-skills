@@ -43,6 +43,9 @@ subprocess env, so the file is the real source):
 Flags: --dry-run (don't save state), --check (diagnostics, no state),
        --recent [HOURS] (list all mentions in the last HOURS, default 24; ignores
        and never writes state),
+       --since WHEN (epoch seconds or YYYY-MM-DD[THH:MM], local time: every mention since
+       then, newest first, at most 200; ignores and never writes state),
+       --dms (with --recent / --since: also the unanswered direct-message conversations),
        --digest (same tick/state as default, but print a context block with each
        mention's thread for an LLM cron agent; nothing new -> {"wakeAgent": false}),
        --react (react to each new mention: :eyes: to questions/requests,
@@ -75,6 +78,7 @@ SEEN_MAX = 500
 TEXT_MAX = 400
 CHANNEL_SLEEP = 1.2
 RECENT_MAX = 50
+SINCE_MAX = 200
 REACT_DELAY_SECS = 60.0  # an instant reaction looks like a bot; wait this long after the mention
 THREAD_MAX = 20     # messages of thread context per mention
 THREAD_TEXT_MAX = 600
@@ -229,6 +233,40 @@ def search_mentions(token, uid, floor, count=50, pages=1, warn=False):
             if not is_noise(m, uid)]
 
 
+def direct_messages(token, uid, floor, name, bot_tok, paging, skip=(), warn=False):
+    """Unanswered plain DMs (no @mention needed) newer than `floor`: one dict per conversation,
+    oldest first -- its latest unanswered message plus `dm`, every unanswered one oldest first.
+    Two searches (`is:dm`, `is:mpim`), so search:read is the only scope. A message of the
+    watched user answers everything before it. Dropped: bots and apps, SLACK_HOME_CHANNEL,
+    ignored users and the `channel:ts` keys in `skip`."""
+    after = datetime.fromtimestamp(floor - 86400).strftime("%Y-%m-%d")  # `after:` is exclusive
+    convs = {}
+    for query in ("is:dm", "is:mpim"):
+        for m in search(token, f"{query} after:{after}", floor, *paging, warn):
+            ch = m.get("channel") or {}
+            # group DMs come back with is_im and is_mpim both false, named "mpdm-..."
+            group = (query == "is:mpim" or ch.get("is_mpim")
+                     or str(ch.get("name") or "").startswith("mpdm-"))
+            convs.setdefault(ch.get("id", ""), {})[m["ts"]] = {  # pages can overlap
+                **item(m), "channel": "Group DM" if group else "DM",
+                "bot": m.get("subtype") == "bot_message" or bool(m.get("bot_id"))}
+    if not convs:
+        return []
+    home, bots = env("SLACK_HOME_CHANNEL"), ignored_users(bot_tok)
+    out = []
+    for cid, by_ts in convs.items():
+        if cid == home:
+            continue
+        msgs = sorted(by_ts.values(), key=lambda m: float(m["ts"]))
+        answered = max((float(m["ts"]) for m in msgs if m["user"] == uid), default=0.0)
+        keep = [m for m in msgs
+                if float(m["ts"]) > answered and not m["bot"] and m["user"] not in bots
+                and f"{cid}:{m['ts']}" not in skip and not (m["user"] and name.is_app(m["user"]))]
+        if keep:
+            out.append({**keep[-1], "dm": keep})
+    return sorted(out, key=lambda m: float(m["ts"]))
+
+
 def member_channels(token):
     chans, cursor = [], ""
     while True:
@@ -274,17 +312,25 @@ class Names:
     def __init__(self, token, me):
         self.token, self.me, self.cache = token, me, {}
 
-    def __call__(self, uid):
+    def info(self, uid):
+        """The users.info record, {} when the lookup fails; one call per user."""
         if uid not in self.cache:
-            fallback = "me" if uid == self.me else uid
             try:
-                u = api("users.info", self.token, user=uid)["user"]
-                p = u.get("profile") or {}
-                self.cache[uid] = (p.get("display_name") or u.get("real_name")
-                                   or u.get("name") or fallback)
+                self.cache[uid] = api("users.info", self.token, user=uid)["user"]
             except SlackError:
-                self.cache[uid] = fallback
+                self.cache[uid] = {}
         return self.cache[uid]
+
+    def __call__(self, uid):
+        u = self.info(uid)
+        return ((u.get("profile") or {}).get("display_name") or u.get("real_name")
+                or u.get("name") or ("me" if uid == self.me else uid))
+
+    def is_app(self, uid):
+        """A bot or app user. App DMs come back from search without bot_id, so this is the
+        only way to tell them from a person."""
+        u = self.info(uid)
+        return bool(u.get("is_bot") or u.get("is_app_user"))
 
 
 def render_text(text, name, limit=TEXT_MAX, unescape=False):
@@ -322,6 +368,8 @@ def fmt(m, name, token, status=None):
              "> " + render_text(m["text"], name).replace("\n", "\n> ")]
     if link:
         lines.append(link)
+    if m.get("dm"):
+        lines.append(f"Kind: direct message ({len(m['dm'])} unanswered)")
     if status:
         lines.append(f"Reacted: {status}")
     return "\n".join(lines)
@@ -346,13 +394,13 @@ def thread(m, token, name):
     msgs = sorted(msgs, key=lambda r: float(r["ts"]))
     if len(msgs) > THREAD_MAX:  # ponytail: one page; root + newest replies is enough context
         msgs = msgs[:1] + msgs[-(THREAD_MAX - 1):]
-    out = []
-    for r in msgs:
-        who = (r.get("user") and name(r["user"])) or r.get("username") \
-            or (r.get("bot_profile") or {}).get("name") or "bot"
-        out.append((float(r["ts"]),
-                    f"[{when(r['ts'], '%a %m-%d %H:%M')}] {who}: {digest_text(r.get('text', ''), name)}"))
-    return out
+    return [thread_line(r["ts"], (r.get("user") and name(r["user"])) or r.get("username")
+                        or (r.get("bot_profile") or {}).get("name") or "bot", r.get("text", ""), name)
+            for r in msgs]
+
+
+def thread_line(ts, who, text, name):
+    return float(ts), f"[{when(ts, '%a %m-%d %H:%M')}] {who}: {digest_text(text, name)}"
 
 
 def digest_text(text, name):
@@ -370,6 +418,11 @@ def digest(new, name, token, uid, reacted=None, threads=None, away=None, budget=
             head.append(f"Permalink: {link}")
         head.append("Mention: " + digest_text(m["text"], name))
         key = f"{m['channel_id']}:{m['ts']}"
+        if m.get("dm"):  # a DM conversation: its unanswered messages are the thread
+            head.append(f"Kind: direct message ({len(m['dm'])} unanswered)")
+            items.append((head, [thread_line(r["ts"], sender_of(r, name), r["text"], name)
+                                 for r in m["dm"]]))
+            continue
         status = (reacted or {}).get(key)
         if status:
             head.append(f"Reacted: {status}")
@@ -632,6 +685,7 @@ def run(dry_run=False, as_digest=False, do_react=False):
     away = f"AWAY: {when(last)} -> {when(started)} ({duration(started - last)})" if catchup else None
     floor = last - OVERLAP_SECS
     found = mentions(uid, mode, token, bot_tok, floor, PAGING_CATCHUP if catchup else PAGING, True)
+    name = Names(bot_tok or token, uid)  # bot token has users:read; user token usually not
     seen = set(state["seen"])
     new = []
     for m in sorted(found, key=lambda m: float(m["ts"])):
@@ -644,12 +698,20 @@ def run(dry_run=False, as_digest=False, do_react=False):
     # history mode has no user token, so it can only read as the bot -- never react.
     if new and mode == "search" and react_enabled(do_react):
         reacted = react(new, env("SLACK_USER_REACT_TOKEN") or token, uid, dry_run)
-    name = Names(bot_tok or token, uid)  # bot token has users:read; user token usually not
+    dms = []
+    if mode == "search" and dms_mode() in ("always", "catchup" if catchup else "always"):
+        # every message of a block goes into `seen`, so a later tick only shows what came after
+        dms = direct_messages(token, uid, floor, name, bot_tok,
+                              PAGING_CATCHUP if catchup else PAGING,
+                              seen | {f"{m['channel_id']}:{m['ts']}" for m in found}, True)
+        state["seen"] += [f"{d['channel_id']}:{r['ts']}" for d in dms for r in d["dm"]]
     threads = {}
     try:  # shadow mode is observation only: it must never cost a tick or its state
         threads = jev_shadow(new, token, uid, name, reacted, dry_run)
     except Exception as e:
         print(f"{TAG} jev shadow failed: {type(e).__name__}", file=sys.stderr)
+    n_mentions = len(new)
+    new = sorted(new + dms, key=lambda m: float(m["ts"]))  # DMs are never reacted to or scored
     if as_digest:
         out = digest(new, name, token, uid, reacted, threads, away,
                      DIGEST_MAX_CATCHUP if catchup else DIGEST_MAX) if new else WAKE_FALSE
@@ -663,25 +725,58 @@ def run(dry_run=False, as_digest=False, do_react=False):
         if catchup:
             old = state.get("catchups")
             state["catchups"] = [*(old if isinstance(old, list) else []), {
-                "from": last, "to": started, "mentions": len(new), "dms": 0,
+                "from": last, "to": started, "mentions": n_mentions, "dms": len(dms),
                 "keys": [f"{m['channel_id']}:{m['ts']}" for m in new]}][-CATCHUPS_MAX:]
         save_state(state_path, state)
     return out
 
 
-def recent(hours):
-    """Every mention in the last `hours`, newest first. Never reads or writes state."""
+def listing(floor, paging, limit, with_dms):
+    """Mentions since `floor` and, with `with_dms`, the unanswered DM conversations, both
+    newest first. Never reads or writes state."""
     uid, mode, token = config()
     if not uid or not token:
         raise SlackError("missing SLACK_MENTION_USER_ID/SLACK_ALLOWED_USERS or token")
     bot_tok = env("SLACK_BOT_TOKEN")
-    found = mentions(uid, mode, token, bot_tok, time.time() - hours * 3600, PAGING_RECENT)
-    uniq = {f"{m['channel_id']}:{m['ts']}": m for m in found}  # pages can overlap
-    found = sorted(uniq.values(), key=lambda m: float(m["ts"]), reverse=True)[:RECENT_MAX]
+    uniq = {f"{m['channel_id']}:{m['ts']}": m  # pages can overlap
+            for m in mentions(uid, mode, token, bot_tok, floor, paging)}
+    found = sorted(uniq.values(), key=lambda m: float(m["ts"]), reverse=True)[:limit]
     name = Names(bot_tok or token, uid)
-    if not found:
-        return f"No @{name(uid)} mentions in the last {hours:g} h."
-    return "\n\n".join(fmt(m, name, token) for m in found)
+    dms = []
+    if with_dms and mode == "search":
+        dms = direct_messages(token, uid, floor, name, bot_tok, paging, set(uniq))[::-1]
+    return uid, token, name, found, dms
+
+
+def listed(head, found, dms, name, token):
+    parts = [head, *(fmt(m, name, token) for m in found)]
+    if dms:
+        parts += ["Direct messages", *(fmt(m, name, token) for m in dms)]
+    return "\n\n".join(filter(None, parts))
+
+
+def recent(hours, with_dms=False):
+    """Every mention in the last `hours`, newest first."""
+    uid, token, name, found, dms = listing(time.time() - hours * 3600, PAGING_RECENT, RECENT_MAX,
+                                           with_dms)
+    head = "" if found else f"No @{name(uid)} mentions in the last {hours:g} h."
+    return listed(head, found, dms, name, token)
+
+
+def since(floor, with_dms=False):
+    """Every mention since `floor` (epoch seconds), newest first, at most SINCE_MAX."""
+    _, token, name, found, dms = listing(floor, PAGING_CATCHUP, SINCE_MAX, with_dms)
+    head = (f"Since {when(floor)}: {len(found)} mentions,"
+            f" {len(dms)} direct-message conversations")
+    return listed(head, found, dms, name, token)
+
+
+def since_ts(value):
+    """--since: epoch seconds, or a local date / date and time."""
+    try:
+        return float(value)
+    except ValueError:
+        return datetime.fromisoformat(value).timestamp()
 
 
 def check():
@@ -715,18 +810,25 @@ def main(argv=None):
     ap.add_argument("--check", action="store_true", help="print diagnostics, no state")
     ap.add_argument("--recent", nargs="?", const=24.0, type=float, metavar="HOURS",
                     help="list all mentions in the last HOURS (default 24); no state")
+    ap.add_argument("--since", type=since_ts, metavar="WHEN",
+                    help="list all mentions since epoch seconds or YYYY-MM-DD[THH:MM]; no state")
+    ap.add_argument("--dms", action="store_true",
+                    help="with --recent / --since: also unanswered direct messages")
     ap.add_argument("--digest", action="store_true",
                     help="new mentions + thread context for an LLM cron agent")
     ap.add_argument("--react", action="store_true",
                     help="add :eyes:/:raised_hands:/:memo: to new mentions (needs reactions:write)")
     a = ap.parse_args(argv)
     # A skipped tick must not wake the digest agent with empty context.
-    skip = WAKE_FALSE if a.digest and not (a.check or a.recent is not None) else None
+    listing_only = a.check or a.recent is not None or a.since is not None
+    skip = WAKE_FALSE if a.digest and not listing_only else None
     try:
         if a.check:
             out = check()
+        elif a.since is not None:
+            out = since(a.since, a.dms)
         elif a.recent is not None:
-            out = recent(a.recent)
+            out = recent(a.recent, a.dms)
         else:
             out = run(a.dry_run, a.digest, a.react)
     except RateLimited as e:
