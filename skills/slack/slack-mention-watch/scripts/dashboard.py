@@ -48,6 +48,8 @@ ACTIONS = ("pause", "resume", "pause_until", "cancel_resume")
 HOSTS = ("127.0.0.1", "localhost")
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # ids end up in a file name and a bash script
 HEAD = re.compile(r"### Mention \d+ -- (.*) -- from (.*) at (\w{3} \d{4}-\d\d-\d\d \d\d:\d\d)$")
+AWAY = re.compile(r"AWAY: (.+?) -> (.+?) \((.+?)\)$")  # line 2 of a catch-up digest
+KIND_DM = re.compile(r"Kind: direct message \((\d+) unanswered\)$")
 MAX_HOURS = 24 * 90
 NOTE_MAX, HOOK_TIMEOUT, ASK_TIMEOUT = 4000, 90, 180  # chars, seconds, seconds
 RETENTION_DAYS, RETENTION_EVERY, PRUNE_TIMEOUT = 14, 6 * 3600, 120  # days, seconds, seconds
@@ -105,6 +107,12 @@ def cfg(name):
 def triage_path():
     return Path(os.path.expanduser(
         cfg("SLACK_DASHBOARD_TRIAGE") or home() / "scripts" / ".slack-dashboard-triage.json"))
+
+
+def watcher_state_path():
+    """The watcher's state file; the dashboard only ever reads it."""
+    return Path(os.path.expanduser(
+        cfg("SLACK_MENTION_STATE_FILE") or home() / "scripts" / ".slack-mention-watch.json"))
 
 
 def ro(path):
@@ -196,6 +204,7 @@ def status(ids=None):
             "followup_agent": followup_agent(),
             "ask_agent": ask_agent(),
             "retention": {**RETENTION, "days": retention_days()},
+            "away": away_status(ids),
             "now": _now()}
 
 
@@ -259,7 +268,7 @@ def parse_mentions(text):
         m = HEAD.match(line)
         if m:
             cur = {"channel": m[1], "sender": m[2], "at": m[3], "permalink": "", "text": "",
-                   "reacted": "", "review": "", "block": line}
+                   "reacted": "", "review": "", "dm": 0, "block": line}
             out.append(cur)
             in_text = False
             continue
@@ -278,6 +287,8 @@ def parse_mentions(text):
                 cur["reacted"] = line[9:]
             elif line.startswith("review: "):
                 cur["review"] = (cur["review"] + "\n" + line[8:]).strip()
+            elif KIND_DM.match(line):  # a DM conversation: how many messages wait for an answer
+                cur["dm"] = int(KIND_DM.match(line)[1])
     for cur in out:
         cur["block"] = cur["block"].rstrip()
     return out
@@ -296,9 +307,82 @@ def retention_cutoff():
     return time.time() - days * 86400 if days else 0
 
 
+# --- away catch-up: what the watcher recorded on its first tick after a pause ------------------
+
+def catchups():
+    """The watcher's catch-up records inside the retention window, oldest first. A missing or
+    malformed state file is no catch-up: the page never fails on it."""
+    try:
+        recs = json.loads(watcher_state_path().read_text())["catchups"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    cutoff = retention_cutoff()
+
+    def num(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+    return [r for r in recs if isinstance(r, dict) and num(r.get("from")) and num(r.get("to"))
+            and r["to"] >= cutoff] if isinstance(recs, list) else []
+
+
+def away_key(rec):
+    """The triage key that dismisses the banner of one catch-up."""
+    return f"away:{rec['to']!r}"
+
+
+def _iso(ts):
+    return datetime.fromtimestamp(float(ts)).astimezone().isoformat(timespec="seconds")
+
+
+def window(rec):
+    return {"from": _iso(rec["from"]), "to": _iso(rec["to"]),
+            "duration": _wm().duration(rec["to"] - rec["from"])}
+
+
+def away_line(text):
+    """(from, to, duration) of the AWAY line under the header of a catch-up digest, as printed;
+    None for an ordinary run. Like parse_mentions it never reads past the script output."""
+    started = False
+    for line in str(text or "").splitlines():
+        if not started:
+            started = line.startswith("NEW MENTIONS:")
+            continue
+        m = AWAY.match(line)
+        if m or line.startswith("### ") or line.strip() == "```":
+            return m and m.groups()
+    return None
+
+
+def slack_key(link):
+    """`<channel id>:<ts>` of a permalink: how the watcher keys the items of a catch-up."""
+    m = PERMALINK.match(str(link or ""))
+    return m and f"{m[1]}:{int(m[2]) // 10 ** 6}.{int(m[2]) % 10 ** 6:06d}"
+
+
+def away_status(ids=None):
+    """The newest catch-up for /api/status, None when there is none. `notifications`: what the
+    dashboard has of it (see mentions(away=True)); `open`: those not dealt with."""
+    recs = catchups()
+    if not recs:
+        return None
+    rec, key = recs[-1], away_key(recs[-1])
+    items = mentions(None, ids=ids, away=True)["items"]
+    return {**window(rec), "key": key,
+            **{k: rec[k] if isinstance(rec.get(k), int) else 0 for k in ("mentions", "dms")},
+            "notifications": len(items),
+            "open": sum(1 for m in items if not (m["triage"] or {}).get("done")),
+            "dismissed": bool(load_triage().get(key, {}).get("done"))}
+
+
 def _runs(job_id, ids, since=0):
     """Cron sessions that woke the LLM for the picked job(s), newest first; never older than the
-    retention window."""
+    retention window. A run whose input has an AWAY line is a catch-up run (`away`: its window);
+    a mention is `away` when it belongs to the newest catch-up: its run carried the AWAY line of
+    that window, or the watcher recorded its key."""
+    recs = catchups()
+    newest = _wm().when(recs[-1]["to"]) if recs else None
+    keys = recs[-1].get("keys") if recs else None
+    keys = set(keys) if isinstance(keys, list) else set()
     since = max(since, retention_cutoff())
     prefixes = tuple(f"{j['name']} \u00b7 " for j in _pick(job_id, ids) if j.get("name"))
     out = []
@@ -322,13 +406,16 @@ def _runs(job_id, ids, since=0):
                     user = content if user is None else user
                 elif content.strip():
                     reply = content.strip()
-            mentions_ = parse_mentions(user)
+            mentions_, away = parse_mentions(user), away_line(user)
             for m in mentions_:
                 m["sessions"] = find_sessions(m["block"])
+                m["away"] = bool(away and away[1] == newest) or slack_key(m["permalink"]) in keys
             out.append({"session_id": sid, "job": job, "model": model,
                         "started_at": datetime.fromtimestamp(float(started or 0)).astimezone()
                         .isoformat(),
                         "silent": reply == "[SILENT]", "reply": reply,
+                        "away": away and {"from": _at_iso(away[0]), "to": _at_iso(away[1]),
+                                          "duration": away[2]},
                         "sessions": find_sessions(reply), "mentions": mentions_})
     return out
 
@@ -357,16 +444,30 @@ def _when(at):
         return datetime.min
 
 
-def mentions(job_id=None, hours=24, ids=None, now=None):
+def _at_iso(at):
+    """A digest time ("Fri 2026-11-06 10:20", local) as ISO-8601; unparsable text stays as is."""
+    d = _when(at)
+    return at if d == datetime.min else d.astimezone().isoformat(timespec="seconds")
+
+
+def mentions(job_id=None, hours=24, ids=None, now=None, away=False):
+    """The mentions the bot was given in the last `hours`, newest first. away: only those of the
+    newest catch-up, whatever the hours."""
     since = (time.time() if now is None else now) - float(hours) * 3600
+    if away:
+        recs = catchups()
+        if not recs:
+            return {"items": []}
+        since = recs[-1]["to"] - 60  # its tick started at `to`; the run that got it, after that
     seen, items, store = set(), [], load_triage()
     for run in _runs(job_id, ids, since):
         for m in run["mentions"]:
             key = mention_key(m)
             if key not in seen:  # newest run wins: it carries the latest Reacted/review lines
                 seen.add(key)
-                items.append({**m, "session_id": run["session_id"], "key": key,
-                              "triage": store.get(key)})
+                if m["away"] or not away:
+                    items.append({**m, "session_id": run["session_id"], "key": key,
+                                  "triage": store.get(key)})
     items.sort(key=lambda m: _when(m["at"]), reverse=True)
     return {"items": items}
 
@@ -556,7 +657,8 @@ def set_triage(key, done=None, note=None, followup=None, ids=None):
     its threads (follow-ups, and auto threads "s:<session id>"): ticking a source ticks every
     thread under it; ticking the last open thread of a source ticks the source. An auto thread
     is itself the source of the follow-ups sent on it. Unticking only unticks the key itself.
-    `changed` lists every key whose done value this call flipped."""
+    `changed` lists every key whose done value this call flipped. "away:<to>" dismisses the
+    banner of a recorded catch-up: only "dealt with", nothing hangs under it."""
     if any(v is not None and not isinstance(v, bool) for v in (done, followup)):
         raise BadRequest("done and followup must be true or false")
     _check_note(note)
@@ -564,14 +666,17 @@ def set_triage(key, done=None, note=None, followup=None, ids=None):
         raise BadRequest("nothing to change")
     is_fu = isinstance(key, str) and key.startswith("f:")
     is_auto = isinstance(key, str) and key.startswith("s:")
-    # a follow-up or an auto thread: only "dealt with"
-    if (is_fu or is_auto) and (done is None or note is not None or followup is not None):
+    is_away = isinstance(key, str) and key.startswith("away:")
+    # a follow-up, an auto thread or a catch-up banner: only "dealt with"
+    if (is_fu or is_auto or is_away) and (done is None or note is not None or followup is not None):
         raise BadRequest("unknown key")
-    found = detect(ids) if done or is_auto else {}
+    if is_away and key not in map(away_key, catchups()):
+        raise BadRequest("unknown key")
+    found = detect(ids) if (done or is_auto) and not is_away else {}
     autos = {"s:" + sid: d["sources"] for sid, d in found.items()}
     # a key is accepted only if the store has it or a mention / bot reply / current auto thread
     # carries it: no arbitrary key spam
-    if is_auto and key not in autos or not (is_fu or is_auto) and not (
+    if is_auto and key not in autos or not (is_fu or is_auto or is_away) and not (
             isinstance(key, str) and key in load_triage()) and _target(key, ids) is None:
         raise BadRequest("unknown key")
 
@@ -1109,7 +1214,18 @@ def activity(job_id=None, limit=200, ids=None):
     job_ids = [j["id"] for j in _pick(job_id, ids)]
     where = f"job_id IN ({','.join('?' * len(job_ids))})"
     counts = {"nothing_new": 0, "sent": 0, "error": 0, "missed": 0}
-    items = []
+    items, recs = [], catchups()
+
+    def away(claimed, finished):
+        """The window of the catch-up whose tick started inside this run, else None.
+        ponytail: by time only; two watched jobs ticking in the same second both get it."""
+        try:
+            a = datetime.fromisoformat(claimed).timestamp()
+            b = datetime.fromisoformat(finished).timestamp() if finished else a + STALE
+        except (TypeError, ValueError):
+            return None
+        return next((window(r) for r in reversed(recs) if a - 1 <= r["to"] <= b), None)
+
     with _db("executions.db") as c:
         if c is not None and job_ids:
             for st, outcome, n in c.execute(
@@ -1119,7 +1235,8 @@ def activity(job_id=None, limit=200, ids=None):
                 if kind in counts:
                     counts[kind] += n
             items = [{"id": i, "status": st, "claimed_at": claimed, "finished_at": finished,
-                      "outcome": classify(st, outcome), "error": error}
+                      "outcome": classify(st, outcome), "error": error,
+                      "away": away(claimed, finished) if recs else None}
                      for i, st, claimed, finished, error, outcome in c.execute(
                          "SELECT id, status, claimed_at, finished_at, error, delivery_outcome"
                          f" FROM executions WHERE {where} ORDER BY claimed_at DESC LIMIT ?",
@@ -1158,14 +1275,30 @@ def _hours(value, default=None):
     return h
 
 
-def live(hours):
-    """Ask Slack directly: `watch_mentions.py --recent N` (read only, no watcher state)."""
-    argv = [sys.executable, str(HERE / "watch_mentions.py"), "--recent", f"{_hours(hours):g}"]
+def _watcher(*args):
+    """One read-only run of watch_mentions.py (argv list, no shell, never the watcher state)."""
+    argv = [sys.executable, str(HERE / "watch_mentions.py"), *args]
     try:
         r = subprocess.run(argv, capture_output=True, text=True, timeout=120)
     except subprocess.TimeoutExpired:
         return {"output": "Timed out after 120 s.", "exit": -1}
     return {"output": r.stdout or r.stderr, "exit": r.returncode}
+
+
+def live(hours):
+    """Ask Slack directly: `watch_mentions.py --recent N`."""
+    return _watcher("--recent", f"{_hours(hours):g}")
+
+
+def waiting(job_id, ids=None):
+    """What is waiting while a job is paused: `watch_mentions.py --since <paused_at> --dms`."""
+    if not job_id:
+        raise BadRequest("unknown job")
+    try:
+        since = datetime.fromisoformat(str(_pick(job_id, ids)[0].get("paused_at"))).timestamp()
+    except ValueError:
+        raise BadRequest("this job is not paused") from None
+    return _watcher("--since", f"{since:.0f}", "--dms")
 
 
 # --- controls ----------------------------------------------------------------------------------
@@ -1387,7 +1520,8 @@ class Handler(BaseHTTPRequestHandler):
                                                _int(q, "offset", 0, 0, 10 ** 9), ids,
                                                None if hours is None else _hours(hours)))
             if url.path == "/api/mentions":
-                return self._send(200, mentions(job, _hours(q.get("hours", [None])[0], 24), ids))
+                return self._send(200, mentions(job, _hours(q.get("hours", [None])[0], 24), ids,
+                                                away=q.get("away", [""])[0] == "1"))
             if url.path == "/api/activity":
                 return self._send(200, activity(job, _int(q, "limit", 200, 1, 2000), ids))
             if url.path == "/api/reviews":
@@ -1403,6 +1537,8 @@ class Handler(BaseHTTPRequestHandler):
     def _post(self, path, q, ids):
         if path == "/api/live":
             return self._send(200, live(q.get("hours", [None])[0]))
+        if path == "/api/waiting":
+            return self._send(200, waiting(q.get("job", [None])[0], ids))
         if path not in ("/api/control", "/api/triage", "/api/followup"):
             return self._send(404, {"error": "not found"})
         try:
@@ -1447,6 +1583,8 @@ def check(ids=None):
     lines = [f"hermes home:    {_tilde(home())}"]
     for name, path in sources().items():
         lines.append(f"{name + ':':15} {_tilde(path)} ({'found' if path.exists() else 'MISSING'})")
+    wstate = watcher_state_path()
+    lines.append(f"watcher state:  {_tilde(wstate)} ({'found' if wstate.exists() else 'MISSING'})")
     hb = hermes_bin()
     lines.append(f"hermes bin:     {_tilde(hb)} ({'found' if os.path.exists(hb) else 'MISSING'})")
     lines.append(f"triage store:   {_tilde(triage_path())}"

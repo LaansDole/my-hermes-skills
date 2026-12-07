@@ -204,7 +204,8 @@ class JobsTest(Base):
 
     def test_status_shape(self):
         st = dash.status()
-        self.assertEqual(sorted(st), ["ask_agent", "followup_agent", "jobs", "now", "retention"])
+        self.assertEqual(sorted(st), ["ask_agent", "away", "followup_agent", "jobs", "now", "retention"])
+        self.assertIsNone(st["away"])  # no watcher state file: no catch-up
         self.assertEqual(sorted(st["retention"]),
                          ["days", "error", "followups_deleted", "last_run", "sessions_deleted"])
         datetime.fromisoformat(st["now"])
@@ -223,10 +224,10 @@ class RepliesTest(Base):
             {"channel": "#dev", "sender": "Bob", "at": "Fri 2026-11-06 10:20", "permalink": P1,
              "text": "@sam can you review <https://github.com/acme/api/pull/812|#812>?\nsecond line",
              "reacted": ":eyes:",
-             "review": "S1 (acme/api#812) -> cd ~/code && omp --resume S1",
+             "review": "S1 (acme/api#812) -> cd ~/code && omp --resume S1", "dm": 0,
              "block": "\n".join(OUT1.split("\n")[2:11])},
             {"channel": "DM", "sender": "Eve", "at": "Fri 2026-11-06 10:25", "permalink": P2,
-             "text": "@sam thanks for the help", "reacted": "", "review": "",
+             "text": "@sam thanks for the help", "reacted": "", "review": "", "dm": 0,
              "block": "\n".join(OUT1.split("\n")[12:])}])
         self.assertEqual(dash.parse_mentions("no digest here\n### Mention 1 -- a -- from b at c"), [])
         self.assertEqual(dash.parse_mentions(None), [])
@@ -277,7 +278,7 @@ class ActivityTest(Base):
             ("e7", "nothing_new"), ("e6", "running"), ("e5", "error"), ("e4", "missed"),
             ("e3", "error"), ("e2", "sent"), ("e1", "nothing_new")])
         self.assertEqual(a["items"][4]["error"], "provider 403")
-        self.assertEqual(sorted(a["items"][0]), ["claimed_at", "error", "finished_at", "id",
+        self.assertEqual(sorted(a["items"][0]), ["away", "claimed_at", "error", "finished_at", "id",
                                                  "outcome", "status"])
         self.assertEqual(len(dash.activity(DIGEST, limit=2)["items"]), 2)
 
@@ -1710,6 +1711,195 @@ class SessionsHttpTest(SessionsBase, HttpBase):
         self.assertEqual((code, json.loads(raw)["changed"]), (200, ["s:" + A1, P4]))
         self.assertEqual(post({"key": "s:" + "0" * 12, "done": True})[0], 400)
         self.assertEqual(self.post({"key": "s:" + A1, "done": False}, token="wrong", path="/api/triage")[0], 403)
+
+
+PA1 = "https://x.slack.com/archives/C7/p1700000001000100"
+PA2 = "https://x.slack.com/archives/D7/p1700000002000200"
+PA3 = "https://x.slack.com/archives/C8/p1700000003000300?thread_ts=1700000000.000001"
+
+
+class AwayBase(TriageBase):
+    """A catch-up recorded by the watcher (3 days away, ended 30 min ago), the run that carried
+    its AWAY line (a mention and a DM block) and a later ordinary run with one more key of it."""
+
+    def setUp(self):
+        super().setUp()
+        self.wstate = self.home / "scripts" / ".slack-mention-watch.json"
+        self.rec = {"from": self.now - 3 * 86400 - 1800, "to": self.now - 1800, "mentions": 2,
+                    "dms": 1, "keys": ["C7:1700000001.000100", "D7:1700000002.000200",
+                                       "C8:1700000003.000300"]}
+        self.write_state([{"from": self.now - 9 * 86400, "to": self.now - 8 * 86400, "mentions": 0,
+                           "dms": 0, "keys": []}, self.rec])
+        self.add_run("c1", self.now - 1790, self.away_out(self.rec), "WHILE YOU WERE AWAY: 2 items")
+        self.add_run("c2", self.now - 600, "\n".join([
+            "NEW MENTIONS: 1   (watched user: @sam)   now: Fri 2026-11-06 12:30 +07", "",
+            "### Mention 1 -- #ops -- from Dan at Fri 2026-11-06 12:20",
+            f"Permalink: {PA3}", "Mention: late one"]), "FYI")
+
+    def when(self, ts):
+        return datetime.fromtimestamp(ts).strftime("%a %Y-%m-%d %H:%M")
+
+    def away_out(self, rec):
+        return "\n".join([
+            "NEW MENTIONS: 2   (watched user: @sam)   now: Fri 2026-11-06 12:00 +07",
+            f"AWAY: {self.when(rec['from'])} -> {self.when(rec['to'])} (3d 0h)", "",
+            "### Mention 1 -- #dev -- from Bob at Fri 2026-11-06 11:20",
+            f"Permalink: {PA1}", "Mention: @sam ping while away", "Thread (1 messages):",
+            "[Fri 11-06 11:20] Bob: @sam ping while away", "",
+            "### Mention 2 -- DM -- from Eve at Fri 2026-11-06 11:40",
+            f"Permalink: {PA2}", "Mention: are you back", "Kind: direct message (2 unanswered)",
+            "Thread (2 messages):", "[Fri 11-06 11:30] Eve: hello", "[Fri 11-06 11:40] Eve: are you back"])
+
+    def write_state(self, catchups, path=None):
+        (path or self.wstate).write_text(json.dumps(
+            {"last_ts": f"{self.now:.6f}", "seen": [], "catchups": catchups}))
+
+    def add_run(self, sid, started, out, reply):
+        c = sqlite3.connect(self.home / "state.db")
+        c.execute("INSERT INTO sessions VALUES (?,?,?,?,?,?)",
+                  (sid, "cron", "slack-mention-digest \u00b7 x", "m-1", started, 2))
+        c.executemany("INSERT INTO messages(session_id, role, content, timestamp) VALUES (?,?,?,?)",
+                      [(sid, "user", INTRO + out + PROMPT, started), (sid, "assistant", reply, started + 1)])
+        c.commit()
+        c.close()
+
+
+class AwayTest(AwayBase):
+    def test_status_reports_the_newest_catchup(self):
+        a = dash.status()["away"]
+        self.assertEqual((a["mentions"], a["dms"], a["notifications"], a["open"], a["dismissed"]),
+                         (2, 1, 3, 3, False))
+        self.assertEqual(a["duration"], "3d 0h")
+        self.assertAlmostEqual(datetime.fromisoformat(a["from"]).timestamp(), self.rec["from"], delta=1)
+        self.assertAlmostEqual(datetime.fromisoformat(a["to"]).timestamp(), self.rec["to"], delta=1)
+        dash.set_triage(PA1, done=True)
+        self.assertEqual(dash.status()["away"]["open"], 2)
+
+    def test_no_catchup_is_null(self):
+        for content in (None, "{not json", json.dumps([1]), json.dumps({"last_ts": "1"}),
+                        json.dumps({"catchups": "x"}), json.dumps({"catchups": [{"to": "soon"}, 3]})):
+            with self.subTest(content=content):
+                self.wstate.unlink(missing_ok=True)
+                if content is not None:
+                    self.wstate.write_text(content)
+                self.assertIsNone(dash.status()["away"])
+                self.assertEqual(dash.mentions(away=True)["items"], [])
+
+    def test_state_file_is_read_only_and_follows_the_env(self):
+        before = (digest(self.wstate), self.wstate.stat().st_mtime_ns)
+        dash.status()
+        dash.set_triage(dash.status()["away"]["key"], done=True)
+        self.assertEqual((digest(self.wstate), self.wstate.stat().st_mtime_ns), before)
+        other = Path(self.tmp.name) / "elsewhere.json"
+        self.write_state([{**self.rec, "mentions": 7}], other)
+        os.environ["SLACK_MENTION_STATE_FILE"] = str(other)
+        self.assertEqual(dash.status()["away"]["mentions"], 7)
+
+    def test_catchup_outside_retention_is_dropped(self):
+        os.environ["SLACK_DASHBOARD_RETENTION_DAYS"] = "1"
+        self.write_state([{**self.rec, "to": self.now - 2 * 86400}])
+        self.assertIsNone(dash.status()["away"])
+
+    def test_away_items_and_flags(self):
+        items = dash.mentions(away=True)["items"]
+        self.assertEqual(sorted(m["key"] for m in items), sorted([PA1, PA2, PA3]))
+        self.assertTrue(all(m["away"] for m in items))
+        every = {m["key"]: m for m in dash.mentions(hours=24)["items"]}
+        self.assertEqual({k for k, m in every.items() if m["away"]}, {PA1, PA2, PA3})
+        self.assertFalse(every[P1]["away"])
+        self.assertEqual((every[PA2]["channel"], every[PA2]["dm"], every[PA2]["text"]),
+                         ("DM", 2, "are you back"))
+        self.assertEqual(every[PA1]["dm"], 0)
+
+    def test_run_of_another_window_does_not_count(self):
+        older = {"from": self.now - 20 * 86400, "to": self.now - 12 * 3600, "mentions": 1, "dms": 0,
+                 "keys": []}
+        self.add_run("c0", self.now - 12 * 3600 + 5, self.away_out(older).replace(PA1, P3).replace(PA2, P3),
+                     "older catch-up")
+        self.assertEqual(dash.status()["away"]["notifications"], 3)
+        runs = {r["session_id"]: r for r in dash.replies(hours=24, limit=50)["items"]}
+        self.assertEqual(runs["c0"]["away"]["duration"], "3d 0h")  # still a catch-up run
+
+    def test_runs_carry_their_window(self):
+        runs = {r["session_id"]: r for r in dash.replies(hours=24, limit=50)["items"]}
+        w = runs["c1"]["away"]
+        self.assertEqual(w["duration"], "3d 0h")
+        self.assertAlmostEqual(datetime.fromisoformat(w["to"]).timestamp(), self.rec["to"], delta=60)
+        self.assertIsNone(runs["c2"]["away"])
+        self.assertIsNone(runs["s1"]["away"])
+        self.assertEqual([m["away"] for m in runs["c2"]["mentions"]], [True])
+
+    def test_dismiss(self):
+        key = dash.status()["away"]["key"]
+        self.assertEqual(key, f"away:{self.rec['to']!r}")
+        for bad in ("away:123", "away:", f"away:{self.now - 8 * 86400!r}x"):
+            with self.assertRaises(dash.BadRequest, msg=bad):
+                dash.set_triage(bad, done=True)
+        for kw in ({"note": "x"}, {"followup": True}, {"done": True, "note": "x"}):
+            with self.assertRaises(dash.BadRequest, msg=kw):
+                dash.set_triage(key, **kw)
+        self.assertFalse(self.store.exists())
+        self.assertEqual(dash.set_triage(key, done=True)["changed"], [key])
+        self.assertTrue(dash.status()["away"]["dismissed"])
+        dash.set_triage(key, done=False)
+        self.assertFalse(dash.status()["away"]["dismissed"])
+
+    def test_activity_labels_the_catchup_tick(self):
+        iso = lambda t: datetime.fromtimestamp(t).astimezone().isoformat()  # noqa: E731
+        c = sqlite3.connect(self.home / "cron" / "executions.db")
+        c.execute("INSERT INTO executions VALUES (?,?,?,?,?,?,?,?)",
+                  ("ec", DIGEST, "completed", iso(self.rec["to"] - 4), None, iso(self.rec["to"] + 40),
+                   None, "delivered"))
+        c.commit()
+        c.close()
+        items = {i["id"]: i for i in dash.activity(DIGEST)["items"]}
+        self.assertEqual(items["ec"]["away"]["duration"], "3d 0h")
+        self.assertEqual([i["away"] for k, i in items.items() if k != "ec"], [None] * 7)
+
+    def test_waiting_runs_since_the_pause(self):
+        done = mock.Mock(stdout="Since ...: 0 mentions, 0 direct-message conversations\n", stderr="",
+                         returncode=0)
+        with mock.patch.object(dash.subprocess, "run", return_value=done) as run:
+            self.assertEqual(dash.waiting(ALERTS), {"output": done.stdout, "exit": 0})
+            for bad in (DIGEST, "zzz000", None, ""):  # not paused, not watched, no job
+                with self.assertRaises(dash.BadRequest, msg=bad):
+                    dash.waiting(bad)
+        self.assertEqual(run.call_count, 1)
+        argv = run.call_args.args[0]
+        paused = datetime.fromisoformat("2026-11-22T09:00:00+07:00").timestamp()
+        self.assertEqual((os.path.basename(argv[1]), argv[2:]),
+                         ("watch_mentions.py", ["--since", f"{paused:.0f}", "--dms"]))
+        self.assertEqual(run.call_args.kwargs["timeout"], 120)
+        self.assertFalse(run.call_args.kwargs.get("shell"))
+
+    def test_check_lists_the_watcher_state(self):
+        self.assertRegex(dash.check(), r"watcher state:\s+\S+\.slack-mention-watch\.json \(found\)")
+        self.wstate.unlink()
+        self.assertRegex(dash.check(), r"watcher state:.*\(MISSING\)")
+
+
+class AwayHttpTest(AwayBase, HttpBase):
+    def test_api(self):
+        key = json.loads(self.req("GET", "/api/status")[2])["away"]["key"]
+        code, _, raw = self.req("GET", "/api/mentions?away=1")
+        self.assertEqual((code, len(json.loads(raw)["items"])), (200, 3))
+        self.assertEqual(self.post({"key": key, "done": True}, path="/api/triage")[0], 200)
+        self.assertTrue(json.loads(self.req("GET", "/api/status")[2])["away"]["dismissed"])
+        self.assertEqual(self.post({"key": "away:1", "done": True}, path="/api/triage")[0], 400)
+
+    def test_waiting_is_a_guarded_post(self):
+        done = mock.Mock(stdout="Since x", stderr="", returncode=0)
+        with mock.patch.object(dash.subprocess, "run", return_value=done) as run:
+            self.assertEqual(self.req("GET", f"/api/waiting?job={ALERTS}")[0], 404)
+            self.assertEqual(self.req("POST", f"/api/waiting?job={ALERTS}")[0], 403)
+            self.assertEqual(self.post(None, path=f"/api/waiting?job={ALERTS}",
+                                       Origin="http://evil.example")[0], 403)
+            self.assertEqual(self.post(None, path=f"/api/waiting?job={ALERTS}", Host="evil.example")[0], 403)
+            self.assertEqual(run.call_count, 0)
+            self.assertEqual(self.post(None, path=f"/api/waiting?job={DIGEST}")[0], 400)
+            code, _, raw = self.post(None, path=f"/api/waiting?job={ALERTS}")
+            self.assertEqual((code, json.loads(raw)), (200, {"output": "Since x", "exit": 0}))
+            self.assertEqual(run.call_count, 1)
 
 
 if __name__ == "__main__":
