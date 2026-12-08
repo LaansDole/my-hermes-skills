@@ -372,6 +372,14 @@
   ],
   "reports": [
     {
+      "date": "2026-12-08",
+      "title": "MiniMax M4 or GLM-5.4 as the omp smol model on OpenCode Go? Benchmarks, pricing, quota and community reports",
+      "slug": "2026-12-08-minimax-m4-vs-glm-5-4-omp-smol",
+      "path": "reports/2026-12/2026-12-08-minimax-m4-vs-glm-5-4-omp-smol.md",
+      "url": "https://laansdole.github.io/my-hermes-skills/reports/2026-12/2026-12-08-minimax-m4-vs-glm-5-4-omp-smol.html",
+      "summary": "MiniMax M4 is the better smol model for this setup: it leads on the available benchmarks, costs less per token and gets about four times the OpenCode Go allowance of GLM-5.4; the trade-off is roughly half the throughput. The role was switched to opencode-go/minimax-m4, and a…"
+    },
+    {
       "date": "2026-11-22",
       "title": "Building ai-please-learn: a browser lab where neural networks visibly learn games, built in 28 hours by coordinated coding agents",
       "slug": "2026-11-22-ai-please-learn-build-report",
