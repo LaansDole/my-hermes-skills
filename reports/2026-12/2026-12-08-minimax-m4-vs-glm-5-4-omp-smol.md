@@ -104,7 +104,7 @@ An earlier report in this library (2026-09-26, GPT-6 Luna vs GLM-5.3-Flash) also
 - `modelRoles.smol` was changed from `opencode-go/glm-5.3` to `opencode-go/minimax-m4` (config backed up first; all other roles unchanged).
 - Expect slower scout and librarian runs, and watch OpenCode Go usage over the first few days.
 - If quota drains quickly, pin a lower effort (`opencode-go/minimax-m4:high`), as community users suggest [1, 6]. It was not set here because omp's request effort for an unsuffixed role was not checked.
-- `retry.fallbackChains.default` still points at `opencode-go/glm-5.3`; it was left unchanged because only the smol role was in scope.
+- `retry.fallbackChains.default` was also moved from `opencode-go/glm-5.3` to `opencode-go/minimax-m4`, so failed turns fall back to the smol model. A probe with the Anthropic provider disabled confirmed the run landed on `opencode-go/minimax-m4`.
 
 ## 5. Limitations
 
