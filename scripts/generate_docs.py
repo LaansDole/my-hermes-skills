@@ -51,6 +51,7 @@ SKILL_SECTIONS = {
     "memory-ui":                        "Agent & Machine Setup",
     "mnemosyne-obsidian-mirror":        "Agent & Machine Setup",
     "oh-my-ghostty":                    "Agent & Machine Setup",
+    "mac-windows-game-setup":           "Agent & Machine Setup",
     "camofox-browser":                  "Browser Automation",
     "ilearning-autoadvance":            "Browser Automation",
     "slack-mention-watch":              "Communication",

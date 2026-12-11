@@ -82,6 +82,14 @@
       "url": "https://github.com/LaansDole/my-hermes-skills/tree/main/skills/creative/impeccable"
     },
     {
+      "name": "mac-windows-game-setup",
+      "version": "1.0.0",
+      "description": "Use when a Windows-only Steam game has to run on a Mac through CrossOver, especially when in-game videos or cutscenes are black, frozen or crash, or when a game's Properties window in Steam has no Compatibility tab.",
+      "category": "Agent & Machine Setup",
+      "path": "skills/productivity/mac-windows-game-setup",
+      "url": "https://github.com/LaansDole/my-hermes-skills/tree/main/skills/productivity/mac-windows-game-setup"
+    },
+    {
       "name": "memory-ui",
       "version": "",
       "description": "Launch the Mnemosyne browser UI to inspect stored memory.",
@@ -273,6 +281,14 @@
           "url": "https://github.com/LaansDole/my-hermes-skills/tree/main/skills/productivity/hermes-deepseek-cache"
         },
         {
+          "name": "mac-windows-game-setup",
+          "version": "1.0.0",
+          "description": "Use when a Windows-only Steam game has to run on a Mac through CrossOver, especially when in-game videos or cutscenes are black, frozen or crash, or when a game's Properties window in Steam has no Compatibility tab.",
+          "category": "Agent & Machine Setup",
+          "path": "skills/productivity/mac-windows-game-setup",
+          "url": "https://github.com/LaansDole/my-hermes-skills/tree/main/skills/productivity/mac-windows-game-setup"
+        },
+        {
           "name": "memory-ui",
           "version": "",
           "description": "Launch the Mnemosyne browser UI to inspect stored memory.",
@@ -371,6 +387,14 @@
     }
   ],
   "reports": [
+    {
+      "date": "2026-12-08",
+      "title": "Vietnam IOE (Internet Olympiads of English): history, format and GitHub landscape",
+      "slug": "2026-12-08-vietnam-ioe-competition-landscape",
+      "path": "reports/2026-12/2026-12-08-vietnam-ioe-competition-landscape.md",
+      "url": "https://laansdole.github.io/my-hermes-skills/reports/2026-12/2026-12-08-vietnam-ioe-competition-landscape.html",
+      "summary": "The gap is real: nothing on GitHub reproduces IOE's core loop (weekly gamified rounds + pass thresholds unlocking tiered official exams + speed-tiebreak leaderboards). The closest reusable building blocks are generic quiz engines (Kahoot clones, Quizzle), not IOE-specific code."
+    },
     {
       "date": "2026-12-08",
       "title": "MiniMax M4 or GLM-5.4 as the omp smol model on OpenCode Go? Benchmarks, pricing, quota and community reports",
