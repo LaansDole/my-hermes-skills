@@ -1940,12 +1940,13 @@ h2 span { font-weight: 400; color: var(--ink-2); }
    hairlines inside an item, which sit in tight spacing so the item reads as one unit.
    notifications: every row is a grid with the same tracks: the Follow up button (--lead), the
    sender cell (avatar and name, the source pills under the name), the text taking all the rest,
-   then "time · Open · Done" flush right. --inset is where the text starts; the body of a bot
-   reply and of a follow-up thread starts there too, so the reading column has one x on every tab.
+   then "time · Open · Done" flush right. --inset is where the text starts. A bot reply or
+   follow-up body has no sender cell, so it starts at --inset-run, right after the Follow up column.
    --fg is the text colour of a row or run: a done one recedes to ink-2 as a whole (never struck
    through), a row inside a run sets its own. */
 :root { --lead: 88px; --sender: clamp(12rem, 18vw, 16rem); --gap: 24px;
-        --inset: calc(var(--lead) + var(--sender) + 2 * var(--gap)); }
+        --inset: calc(var(--lead) + var(--sender) + 2 * var(--gap));
+        --inset-run: calc(var(--lead) + var(--gap)); }
 .row, .run { --fg: var(--ink); --dim: initial; --dim-t: initial; }
 .row.done, .run.done { --fg: var(--ink-2); --dim: var(--ink-2); --dim-t: var(--mute-t); }
 .row { display: grid; grid-template-columns: var(--lead) var(--sender) minmax(0, 1fr) auto;
@@ -2010,7 +2011,7 @@ kbd { padding: 0 5px; border: 1px solid var(--edge); border-radius: 3px; font: 0
 /* where a follow-up's source link lands: outlined for a moment (static, so reduced motion keeps it) */
 .jump { outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (width <= 900px) {  /* stacked record: sender and time, Follow up and actions, then the text */
-  :root { --inset: 0px; }
+  :root { --inset: 0px; --inset-run: 0px; }
   .row { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; }
   .row .who { grid-area: 1 / 1; }
   .at { display: contents; }
@@ -2034,9 +2035,10 @@ kbd { padding: 0 5px; border: 1px solid var(--edge); border-radius: 3px; font: 0
             border-top: 1px solid var(--rule); }
 .run-head .fu { align-self: center; }
 .run-head .tick { margin-left: auto; align-self: center; }
-/* under the head line everything starts where a notification's text starts; the mentions of a
-   run are rows with their own sender cell, so only their summary is inset */
-.run > :not(.run-head, details), .run > details > summary { margin-left: var(--inset); }
+/* under the head line everything starts after the Follow up column (the time follows the button
+   in the head line); the mentions of a run are rows with their own sender cell, so only their
+   summary is inset */
+.run > :not(.run-head, details), .run > details > summary { margin-left: var(--inset-run); }
 .reply { margin-top: 8px; }
 .reply ul, .reply ol { padding-left: 1.4em; white-space: normal; }
 /* a digest section name ("Action plan", "Review"): a small sans label over its section */

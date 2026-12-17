@@ -243,10 +243,10 @@ custom properties in `dashboard.py` equal the frontmatter of this file.
   owner's rule.
 - Side padding is 48px on desktop and 16px at 640px or narrower.
 - One text column. A notification row is a grid with fixed tracks: the "Follow up" button (88px),
-  the sender (`clamp(12rem, 18vw, 16rem)`), the text, the time line. A bot reply and a follow-up
-  answer start at the same x (the inset: the two leading tracks and their 24px gaps), so the
-  reading text is one straight edge down every tab. A long sender name or source pill wraps
-  inside its track and never moves the text.
+  the sender (`clamp(12rem, 18vw, 16rem)`), the text, the time line. A long sender name or source
+  pill wraps inside its track and never moves the text. Bot reply and follow-up bodies have no
+  sender cell, so they start after the Follow up column (88px and one 24px gap), not at the
+  notification text column, under the time that follows the button in the head line.
 - At 900px or narrower, list rows reflow into stacked records (sender and time, then source and
   actions, then text) and the inset is 0. At 640px or narrower header actions wrap below the
   state sentence, and the tab strip scrolls sideways.

@@ -31,9 +31,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:
 - The away box is one line at the foot of the header: "Away Wed 03:45–08:37 · 2 not done · Show
   · Dismiss". It goes away once every notification of the catch-up is done, or 24 hours after
   the window ended (was: 7 days).
-- One text column. Notification text, bot replies and follow-up answers start at the same x on
-  every row and tab; the source pills sit under the sender's name. Rows stack at 900px or
-  narrower (was 640px, with overlapping columns between 641 and 760px).
+- One text column. Notification text starts at the same x on every row; the source pills sit
+  under the sender's name. Rows stack at 900px or narrower (was 640px, with overlapping columns
+  between 641 and 760px).
 - The four-line clamp cuts at a line edge, shows a code block as one line ("Code block, 16
   lines") until expanded, and ends in an ellipsis only when it cuts mid-sentence.
 - Bot replies show the digest's section names as small sentence-case labels ("Action plan")
@@ -52,6 +52,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:
 - A source pill no longer repeats: a source "Jira OPS-12" and the same key in the text are one
   pill.
 - Phone: the Open link, the "Done" label and the text buttons of the header are 36px high.
+- Bot replies and Follow-ups: the body under a run's head line starts after the Follow up column,
+  not at the notification text column, so there is no empty column on the left.
 
 ## [2.18.0] - 2026-12-17
 
