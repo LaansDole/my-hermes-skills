@@ -1646,7 +1646,7 @@ PAGE = r"""<!doctype html>
 <meta name="color-scheme" content="light dark">
 <title>Slack mention watch</title>
 <style>
-/* Matte e-ink page, inked in colour. The grounds stay warm paper / graphite; colour encodes meaning
+/* Indigo dusk: cool matte grounds, inked in colour. The grounds stay cool grey / slate graphite; colour encodes meaning
    (state, source, sender) through small tinted chips, pills and avatars, never through large fills.
    A role is an ink (--x: text, outline) and a soft tint (--x-t: background). Every ink is WCAG AA
    (>= 4.5:1) on its own tint and on paper, band and wash; --ink is >= 4.5:1 on every tint and
@@ -1656,13 +1656,13 @@ PAGE = r"""<!doctype html>
    changing a value. */
 :root {
   color-scheme: light dark;
-  --paper: #e9e6df; --band: #e1ddd4; --wash: #dcd7cc; --rule: #cdc8bd; --edge: #7d786d;
-  --ink: #2e2c29; --ink-2: #5b574f; --accent: #3d5a80; --accent-hi: #334c6d; --on-accent: #f3f1ec;
-  --fill: var(--accent); --fill-hi: var(--accent-hi); --on-fill: var(--on-accent); --track: #817b6f;
-  --ask: #6f510f; --follow: #60437e; --ok: #3f6247; --err: #8c3b2f; --info: #1e6066;
-  --accent-t: #c5d9f3; --ask-t: #e8d4b9; --follow-t: #ddd0ee; --ok-t: #c4dfc9; --err-t: #f1cec5;
-  --info-t: #b8e0e2; --mute-t: #d5d1c9;
-  --follow-fill: var(--follow); --follow-fill-hi: #543772;
+  --paper: #ebedf1; --band: #e2e4e9; --wash: #dadde2; --rule: #cccfd5; --edge: #787c84;
+  --ink: #23262e; --ink-2: #535660; --accent: #4149a8; --accent-hi: #363c93; --on-accent: #f0f2f7;
+  --fill: var(--accent); --fill-hi: var(--accent-hi); --on-fill: var(--on-accent); --track: #757981;
+  --ask: #764c12; --follow: #873460; --ok: #246540; --err: #91312f; --info: #116171;
+  --accent-t: #d3daf7; --ask-t: #edd7c0; --follow-t: #f1d1df; --ok-t: #c8e4d0; --err-t: #f5d2ce;
+  --info-t: #bfe3ec; --mute-t: #d2d5db;
+  --follow-fill: var(--follow); --follow-fill-hi: #742952;
   --pad: 48px;
   --ui: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
   --read: Charter, "Iowan Old Style", Georgia, serif;
@@ -1670,13 +1670,13 @@ PAGE = r"""<!doctype html>
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --paper: #2b2a27; --band: #33322e; --wash: #3a3833; --rule: #47453f; --edge: #8a8579;
-    --ink: #d9d4c9; --ink-2: #ada79b; --accent: #8fa9c9; --accent-hi: #a3b9d4; --on-accent: #23221f;
-    --fill: #3e5878; --fill-hi: #425d7e; --on-fill: var(--ink); --track: #807c72;
-    --ask: #d0a85a; --follow: #cab0ea; --ok: #8db592; --err: #dc9585; --info: #77cfd3;
-    --accent-t: #2b3a4e; --ask-t: #463621; --follow-t: #3e344a; --ok-t: #2a3f2e; --err-t: #4c322b;
-    --info-t: #1d4041; --mute-t: #3d3b36;
-    --follow-fill: #5d4678; --follow-fill-hi: #634b7e;
+    --paper: #24262c; --band: #2b2e35; --wash: #31343c; --rule: #3e4149; --edge: #7e818c;
+    --ink: #d5d7de; --ink-2: #a9acb6; --accent: #acb9fb; --accent-hi: #c1ccff; --on-accent: #1d1f25;
+    --fill: #3d468c; --fill-hi: #414a92; --on-fill: var(--ink); --track: #7c808a;
+    --ask: #e1b581; --follow: #e8a8c5; --ok: #91cea6; --err: #f0a9a2; --info: #7acce0;
+    --accent-t: #373c52; --ask-t: #4b3926; --follow-t: #4d3440; --ok-t: #2c4334; --err-t: #503532;
+    --info-t: #22434a; --mute-t: #3c3e45;
+    --follow-fill: #753556; --follow-fill-hi: #7b385a;
   }
 }
 @media (width <= 640px) { :root { --pad: 16px; } }
@@ -1713,7 +1713,7 @@ h1, h2, h3, p { margin: 0; }
                        font-weight: 600; line-height: 1.5; white-space: nowrap; }
 .chip { display: inline-flex; align-items: center; gap: 5px; letter-spacing: 0.04em;
         text-transform: uppercase; }
-/* AUTO: a session the watcher started on its own. The follow violet with a 1px ring in its ink,
+/* AUTO: a session the watcher started on its own. The follow rose with a 1px ring in its ink,
    so it reads apart from AGENT without a new colour. A session link is a chip that keeps its case. */
 .t-auto { --t: var(--follow-t); --i: var(--follow); }
 .chip.t-auto { box-shadow: inset 0 0 0 1px currentColor; }
@@ -1752,7 +1752,7 @@ button.primary { background: var(--fill); border-color: var(--fill); color: var(
 button.primary:hover:not(:disabled), button.primary:active:not(:disabled) {
   background: var(--fill-hi); border-color: var(--fill-hi); }
 /* the follow-up panel: "Ask" is an outline on the info tint; "Send to agent" starts an agent
-   session, so it is the violet fill and the panel's one filled control */
+   session, so it is the rose fill and the panel's one filled control */
 button.outline, button.outline:hover:not(:disabled), button.outline:active:not(:disabled) {
   background: var(--info-t); border-color: var(--info); color: var(--info); font-weight: 600; }
 button.outline:hover:not(:disabled), button.outline:active:not(:disabled) {

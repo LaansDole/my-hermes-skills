@@ -1,65 +1,65 @@
 ---
 name: slack-mention-watch dashboard
-description: A low-glare "matte e-ink page, inked in colour" for watching Slack mentions, bot replies and the cron bot's state.
+description: "Indigo dusk": a low-glare page of cool matte grounds inked in colour (indigo accent on graphite), for watching Slack mentions, bot replies and the cron bot's state.
 colors:
   light:
-    paper: "#e9e6df"
-    band: "#e1ddd4"
-    wash: "#dcd7cc"
-    rule: "#cdc8bd"
-    edge: "#7d786d"
-    track: "#817b6f"
-    ink: "#2e2c29"
-    ink-2: "#5b574f"
-    accent: "#3d5a80"
-    accent-hi: "#334c6d"
-    on-accent: "#f3f1ec"
-    fill: "#3d5a80"
-    fill-hi: "#334c6d"
-    on-fill: "#f3f1ec"
-    ask: "#6f510f"
-    follow: "#60437e"
-    ok: "#3f6247"
-    err: "#8c3b2f"
-    info: "#1e6066"
-    accent-t: "#c5d9f3"
-    ask-t: "#e8d4b9"
-    follow-t: "#ddd0ee"
-    ok-t: "#c4dfc9"
-    err-t: "#f1cec5"
-    info-t: "#b8e0e2"
-    mute-t: "#d5d1c9"
-    follow-fill: "#60437e"
-    follow-fill-hi: "#543772"
+    paper: "#ebedf1"
+    band: "#e2e4e9"
+    wash: "#dadde2"
+    rule: "#cccfd5"
+    edge: "#787c84"
+    track: "#757981"
+    ink: "#23262e"
+    ink-2: "#535660"
+    accent: "#4149a8"
+    accent-hi: "#363c93"
+    on-accent: "#f0f2f7"
+    fill: "#4149a8"
+    fill-hi: "#363c93"
+    on-fill: "#f0f2f7"
+    ask: "#764c12"
+    follow: "#873460"
+    ok: "#246540"
+    err: "#91312f"
+    info: "#116171"
+    accent-t: "#d3daf7"
+    ask-t: "#edd7c0"
+    follow-t: "#f1d1df"
+    ok-t: "#c8e4d0"
+    err-t: "#f5d2ce"
+    info-t: "#bfe3ec"
+    mute-t: "#d2d5db"
+    follow-fill: "#873460"
+    follow-fill-hi: "#742952"
   dark:
-    paper: "#2b2a27"
-    band: "#33322e"
-    wash: "#3a3833"
-    rule: "#47453f"
-    edge: "#8a8579"
-    track: "#807c72"
-    ink: "#d9d4c9"
-    ink-2: "#ada79b"
-    accent: "#8fa9c9"
-    accent-hi: "#a3b9d4"
-    on-accent: "#23221f"
-    fill: "#3e5878"
-    fill-hi: "#425d7e"
-    on-fill: "#d9d4c9"
-    ask: "#d0a85a"
-    follow: "#cab0ea"
-    ok: "#8db592"
-    err: "#dc9585"
-    info: "#77cfd3"
-    accent-t: "#2b3a4e"
-    ask-t: "#463621"
-    follow-t: "#3e344a"
-    ok-t: "#2a3f2e"
-    err-t: "#4c322b"
-    info-t: "#1d4041"
-    mute-t: "#3d3b36"
-    follow-fill: "#5d4678"
-    follow-fill-hi: "#634b7e"
+    paper: "#24262c"
+    band: "#2b2e35"
+    wash: "#31343c"
+    rule: "#3e4149"
+    edge: "#7e818c"
+    track: "#7c808a"
+    ink: "#d5d7de"
+    ink-2: "#a9acb6"
+    accent: "#acb9fb"
+    accent-hi: "#c1ccff"
+    on-accent: "#1d1f25"
+    fill: "#3d468c"
+    fill-hi: "#414a92"
+    on-fill: "#d5d7de"
+    ask: "#e1b581"
+    follow: "#e8a8c5"
+    ok: "#91cea6"
+    err: "#f0a9a2"
+    info: "#7acce0"
+    accent-t: "#373c52"
+    ask-t: "#4b3926"
+    follow-t: "#4d3440"
+    ok-t: "#2c4334"
+    err-t: "#503532"
+    info-t: "#22434a"
+    mute-t: "#3c3e45"
+    follow-fill: "#753556"
+    follow-fill-hi: "#7b385a"
 typography:
   ui:
     fontFamily: "-apple-system, BlinkMacSystemFont, Helvetica Neue, sans-serif"
@@ -104,22 +104,22 @@ motion:
   reduced: "none"
 ---
 
-# slack-mention-watch dashboard: matte e-ink page, inked in colour
+# slack-mention-watch dashboard: Indigo dusk
 
 The page served by `scripts/dashboard.py`. It is a working tool (Operate mode) opened a few times a
-day, often in the evening, so the whole system aims for low glare: it should read like an
-e-reader page, with matte paper and soft ink. Since 2.14.0 the page is inked in colour: the grounds
-stay matte and neutral, and colour carries meaning (state, source, sender) through small tinted
-chips, pills and avatars. It follows macOS light/dark through `prefers-color-scheme`. There is no
-manual toggle.
+day, often in the evening, so the whole system aims for low glare: cool matte grounds (a grey that
+is not white, a slate graphite that is not black) and soft ink. The world is indigo on graphite:
+one indigo accent for links, focus and the primary button, and since 2.14.0 colour carries meaning
+(state, source, sender) through small tinted chips, pills and avatars. It follows macOS light/dark
+through `prefers-color-scheme`. There is no manual toggle.
 
 This file documents this page only. The repo-root `DESIGN.md` covers the docs site.
 
 ## Colour
 
-Both themes avoid `#000` and `#fff`. Dark mode is graphite, not near-black, and its ink is a warm
-off-white at reduced luminance. Regions are told apart by flat tinted fields (paper, band, wash),
-never by boxes or cards.
+Both themes avoid `#000` and `#fff`. Dark mode is slate graphite, not near-black, and its ink is a
+cool off-white at reduced luminance. Regions are told apart by flat tinted fields (paper, band,
+wash), never by boxes or cards.
 
 Colour strategy: restrained grounds, a full palette of small marks. A colour role is a pair: an
 **ink** (`--x`: text, outline, dot) and a soft **tint** (`--x-t`: the background of a chip, pill,
@@ -129,80 +129,95 @@ colour alone: every chip is a word, every avatar sits beside the name.
 
 | Role | Light | Dark | Use |
 |---|---|---|---|
-| paper | #e9e6df | #2b2a27 | page ground |
-| band | #e1ddd4 | #33322e | header band, raw-output and inline-code tint |
-| wash | #dcd7cc | #3a3833 | hovered/focused row |
-| rule | #cdc8bd | #47453f | 1px hairline dividers only |
-| edge | #7d786d | #8a8579 | outlines of buttons and inputs |
-| track | #817b6f | #807c72 | pause-progress track |
-| ink / ink-2 | #2e2c29 / #5b574f | #d9d4c9 / #ada79b | text / secondary text |
-| accent | #3d5a80 | #8fa9c9 | links, focus ring, active tab underline, channel pill, selected scope |
-| fill / on-fill | #3d5a80 / #f3f1ec | #3e5878 / #d9d4c9 | the filled primary button (Pause / Resume now) |
-| ask | #6f510f | #d0a85a | needs you: "Asks you" chip, Paused state, progress fill and tick, Missed |
-| follow | #60437e | #cab0ea | follow-ups and agents: AGENT chip, Follow-ups count, Linear pill, session link chips |
+| paper | #ebedf1 | #24262c | page ground |
+| band | #e2e4e9 | #2b2e35 | header band, raw-output and inline-code tint |
+| wash | #dadde2 | #31343c | hovered/focused row |
+| rule | #cccfd5 | #3e4149 | 1px hairline dividers only |
+| edge | #787c84 | #7e818c | outlines of buttons and inputs |
+| track | #757981 | #7c808a | pause-progress track |
+| ink / ink-2 | #23262e / #535660 | #d5d7de / #a9acb6 | text / secondary text |
+| accent (indigo) | #4149a8 | #acb9fb | links, focus ring, active tab underline, channel pill, selected scope, checkboxes |
+| accent-hi / on-accent | #363c93 / #f0f2f7 | #c1ccff / #1d1f25 | hovered accent / text on an accent ground (`::selection`) |
+| fill / fill-hi / on-fill | #4149a8 / #363c93 / #f0f2f7 | #3d468c / #414a92 / #d5d7de | the filled primary button (Pause / Resume now) and its hover |
+| ask (amber) | #764c12 | #e1b581 | needs you: "Asks you" chip, Paused state, progress fill and tick, Missed |
+| follow (rose) | #873460 | #e8a8c5 | follow-ups and agents: AGENT chip, Kind chip, Follow-ups count, Linear pill, session link chips, a "Follow up" button with an open follow-up |
 | auto | = follow on follow-t, plus a 1px ring in the ink | same | AUTO chip (`.t-auto`): a session the watcher started on its own. No new colour, so the contrast is that of AGENT; the ring and the word tell it apart |
-| ok | #3f6247 | #8db592 | Running state, running / answered / started / Sent chips, Jira pill |
-| err | #8c3b2f | #dc9585 | errors: Error and failed chips, error text |
-| info | #1e6066 | #77cfd3 | ASK chip, the Ask button outline, DM pill |
-| follow-fill | #60437e | #5d4678 | the "Send to agent" filled button (on-fill text) |
+| ok (green) | #246540 | #91cea6 | Running state, running / answered / started / Sent chips, Jira pill |
+| err (red) | #91312f | #f0a9a2 | errors: Error and failed chips, error text |
+| info (cyan) | #116171 | #7acce0 | ASK chip, the Ask button outline, DM pill |
+| follow-fill / follow-fill-hi | #873460 / #742952 | #753556 / #7b385a | the "Send to agent" filled button (on-fill text) and its hover |
 
 Tints (chip, pill, avatar and count backgrounds; `mute-t` is the neutral one for PR and "Bot
 reply" pills, MIXED, Silent, "Nothing new", plain counts, and everything in a done row):
 
 | Tint | Light | Dark |
 |---|---|---|
-| accent-t | #c5d9f3 | #2b3a4e |
-| ask-t | #e8d4b9 | #463621 |
-| follow-t | #ddd0ee | #3e344a |
-| ok-t | #c4dfc9 | #2a3f2e |
-| err-t | #f1cec5 | #4c322b |
-| info-t | #b8e0e2 | #1d4041 |
-| mute-t | #d5d1c9 | #3d3b36 |
+| accent-t | #d3daf7 | #373c52 |
+| ask-t | #edd7c0 | #4b3926 |
+| follow-t | #f1d1df | #4d3440 |
+| ok-t | #c8e4d0 | #2c4334 |
+| err-t | #f5d2ce | #503532 |
+| info-t | #bfe3ec | #22434a |
+| mute-t | #d2d5db | #3c3e45 |
 
-The values are derived in OKLCH and written as hex. Hues: accent 255, ask 75, follow 305, ok 150,
-err 35, info 205. Light inks sit near L 0.44 C 0.10 and light tints at L 0.878 C 0.042; dark inks
-at L 0.80 C 0.085 and dark tints at L 0.345 C 0.04; mute-t is oklch(0.862 0.012 85) /
-oklch(0.352 0.008 85). One lightness and chroma per family keeps the six hues equally quiet.
+The values are derived in OKLCH and written as hex (chroma is lowered until the colour is inside
+sRGB). Hues: accent 275, ask 70, follow 350, ok 155, err 25, info 215; none sits within 45 degrees
+of the indigo, and the rose follow and the red err are 35 degrees apart and never share a shape
+without a word.
 
-In dark mode the two fills are deep (slate, deep violet) with ink text instead of pale fills. A
-pale fill was the brightest area of the page and caused glare.
+- Grounds, light: paper oklch(0.945 0.006 265), band L 0.918, wash L 0.897, rule L 0.855, the
+  same hue with chroma under 0.01. Dark: paper oklch(0.27 0.012 270), band L 0.30, wash L 0.325,
+  rule L 0.375.
+- Ink: light oklch(0.27 0.015 270) and ink-2 L 0.455; dark oklch(0.88 0.01 270) and ink-2 L 0.745.
+- Light role inks all sit at L 0.455; chroma follows what the hue needs to read as itself: ask and
+  ok 0.09, info 0.075, follow 0.125, err 0.13, accent 0.15. Light tints: L 0.892 C 0.04.
+- Dark role inks: L 0.80 C 0.085 (accent 0.095). Dark tints: L 0.36 C 0.04.
+- mute-t is oklch(0.872 0.009 268) / oklch(0.365 0.012 270).
+
+One lightness per family keeps the six hues equally quiet.
+
+In dark mode the two fills are deep (indigo oklch(0.425 0.115 275), rose oklch(0.425 0.10 350))
+with ink text instead of pale fills. A pale fill was the brightest area of the page and caused
+glare.
 
 ### Contrast (WCAG 2.x, computed from the tokens)
 
 Light (on paper / band / wash):
-- ink 11.17 / 10.27 / 9.70
-- ink-2 5.77 / 5.30 / 5.01
-- accent 5.67 / 5.21 / 4.92
-- ask 5.89 / 5.42 / 5.12
-- follow 6.48 / 5.96 / 5.63
-- info 5.77 / 5.31 / 5.01
-- ok 5.53 / 5.08 / 4.80
-- err 6.06 / 5.57 / 5.26
-- edge 3.53 / 3.24 / 3.06 (UI boundary, 3:1)
-- track 3.37 / 3.10 (sits on the band)
-- on-fill on fill 6.26; on fill-hi 7.77; on follow-fill 7.15; on follow-fill-hi 8.59
-- ink on its own tint: accent 4.91, ask 5.09, follow 5.51, ok 4.84, err 5.17, info 5.07
-- on mute-t: ink-2 4.72, ink 9.14; ink on any tint is at least 9.50
+- ink 12.91 / 11.89 / 11.11
+- ink-2 6.25 / 5.76 / 5.38
+- accent 6.53 / 6.02 / 5.62
+- ask 6.37 / 5.87 / 5.48
+- follow 6.66 / 6.14 / 5.73
+- info 6.03 / 5.55 / 5.19
+- ok 5.95 / 5.48 / 5.12
+- err 6.67 / 6.15 / 5.75
+- edge 3.57 / 3.29 / 3.08 (UI boundary, 3:1)
+- track 3.73 / 3.43 (sits on the band)
+- on-fill on fill 6.83; on fill-hi 8.43; on follow-fill 6.97; on follow-fill-hi 8.59
+- on-accent on accent 6.83 (`::selection`)
+- ink on its own tint: accent 5.52, ask 5.36, follow 5.55, ok 5.14, err 5.59, info 5.19
+- on mute-t: ink-2 4.98, ink 10.29; ink on any tint is at least 10.75
 
 Dark (on paper / band / wash):
-- ink 9.71 / 8.68 / 7.92
-- ink-2 6.00 / 5.36 / 4.89
-- accent 5.94 / 5.31 / 4.84
-- ask 6.45 / 5.76 / 5.26
-- follow 7.46 / 6.67 / 6.08
-- info 7.96 / 7.12 / 6.50
-- ok 6.26 / 5.60 / 5.11
-- err 5.93 / 5.30 / 4.84
-- edge 3.90 / 3.49 / 3.18
-- track 3.45 / 3.08
-- on-fill on fill 4.95; on fill-hi 4.59; on follow-fill 5.44; on follow-fill-hi 5.01
-- ink on its own tint: accent 4.78, ask 5.21, follow 6.08, ok 4.95, err 4.83, info 6.26
-- on mute-t: ink-2 4.68, ink 7.57; ink on any tint is at least 7.63
+- ink 10.52 / 9.45 / 8.66
+- ink-2 6.67 / 6.00 / 5.49
+- accent 7.98 / 7.18 / 6.57
+- ask 8.01 / 7.20 / 6.60
+- follow 7.81 / 7.02 / 6.42
+- info 8.31 / 7.47 / 6.84
+- ok 8.34 / 7.50 / 6.87
+- err 7.85 / 7.06 / 6.46
+- edge 3.89 / 3.50 / 3.20
+- track 3.83 / 3.44
+- on-fill on fill 5.95; on fill-hi 5.58; on follow-fill 6.09; on follow-fill-hi 5.71
+- on-accent on accent 8.70 (`::selection`)
+- ink on its own tint: accent 5.74, ask 5.82, follow 5.76, ok 5.91, err 5.75, info 5.86
+- on mute-t: ink-2 4.71, ink 7.42; ink on any tint is at least 7.41
 
 Every text pair passes AA 4.5:1, and every UI boundary passes 3:1. Hover on the dark fills only
-goes one small step lighter, because a bigger step falls below 4.5:1. The pairs were also read
-back from computed styles in the browser (light and dark): the lowest rendered pair is 4.72 in
-light and 4.68 in dark (ink-2 on mute-t).
+goes one small step lighter, so the ink text stays well above 4.5:1. The lowest text pair is
+ink-2 on mute-t: 4.98 in light and 4.71 in dark. `tests/test_dashboard.py` checks that the CSS
+custom properties in `dashboard.py` equal the frontmatter of this file.
 
 ## Type
 
@@ -311,15 +326,19 @@ light and 4.68 in dark (ink-2 on mute-t).
   flat field: no border box, no radius, no shadow. Notification rows are short and have no band.
 - **Notifications:** groups in this order, each newest first under a plain h3 heading with a
   count pill: "Follow up" (only when something has an open follow-up; follow tint), "Asks you"
-  (ask tint), "Everything else". There are no eyebrow labels. Rows use fixed columns: a native
-  checkbox ("Dealt with", accent colour), avatar and sender (600), source pills, text (serif),
-  and one right-aligned line "14:19 · Open · Follow up" (time in ink-2, ink-2 separators, a link
-  and a text button). The "Asks you" chip sits on its own line above the text and is left out
-  under the "Asks you" heading. Identical messages from the same minute collapse into one row
-  with a "sent twice" note (Open 1 / Open 2). "(no comment)" rows fold into one `<details>`
-  line, and dealt-with rows into a second one, "Done (n)", at the end. Done rows drop to ink-2
-  as a whole (sender, text, links) and their chips, pills and avatar to ink-2 on the mute tint;
-  they are never struck through.
+  (ask tint), "Everything else". There are no eyebrow labels. Rows use fixed columns: a "Follow
+  up" button (a quiet 1px edge outline, 6px radius, 28px high, small text; it takes the follow
+  tint and ink while the row has an open follow-up), avatar and sender (600), source pills, text
+  (serif), and one right-aligned line "14:19 · Open · [ ] Done" (time in ink-2, ink-2
+  separators, a link, then a native checkbox in the accent colour inside a `<label>` with the
+  visible word "Done"; its accessible name is "Done: sender, time"). The "Asks you" chip sits on
+  its own line above the text and is left out under the "Asks you" heading. Identical messages
+  from the same minute collapse into one row with a "sent twice" note (Open 1 / Open 2). "(no
+  comment)" rows fold into one `<details>` line, and done rows into a second one, "Done (n)", at
+  the end. Done rows drop to ink-2 as a whole (sender, text, links) and their chips, pills and
+  avatar to ink-2 on the mute tint; they are never struck through. At 640px or narrower the
+  record stacks: sender and time, source and "Open · Done", the Follow up button, then the text;
+  the button and the Done label are 36px high there.
 - **Mention text:** built from DOM nodes. Slack `<url|label>` and `<url>` links and bare https
   URLs become underlined links, `code` sits on the band tint, a ``` fence becomes a mono block on
   the band tint, and any run of blank lines is one paragraph break. Text is clamped to four
@@ -331,21 +350,23 @@ light and 4.68 in dark (ink-2 on mute-t).
 - **Follow-up panel:** opens inline under the row text, set off by one hairline; the same panel
   everywhere. A "Your follow-up" label over a full-width text field, an "Include Slack thread
   and images" checkbox, then two buttons: "Ask" (outline in the info colour, info tint on hover,
-  weight 600) and "Send to agent" (filled in the follow violet; the one filled control of the
-  panel). One quiet line
+  weight 600) and "Send to agent" (filled in the follow rose; the one filled control of the
+  panel). The field starts with the default instruction, "Look into the ticket and find its PRs
+  for more context.", as editable text (not a placeholder); a draft the owner typed, or cleared
+  on purpose, is kept. One quiet line
   says what each does. The row's last 3 follow-ups follow as hairline-separated lines: time, a
   status word, the question, an "Open in Follow-ups" text button.
-- **Follow-ups:** threads laid out like bot replies. Head line: "Dealt with" checkbox, an ASK
+- **Follow-ups:** threads laid out like bot replies. Head line: the "Follow up" button, an ASK
   (info) / AGENT (follow) / MIXED (mute) chip, time, a status chip (running in ok with a pulsing
-  dot, answered / started in ok, failed in err), the turn count and a "Follow up" text button
-  flush right. Then one quiet line: "From", the source's avatar, underlined link and pill and,
+  dot, answered / started in ok, failed in err), the turn count and the "Done" checkbox with its
+  label flush right. Then one quiet line: "From", the source's avatar, underlined link and pill and,
   when every turn had the same, the context ("thread: 6
   messages, 2 images"); then the resume command in mono on the band tint with a Copy text
   button (a "Session" line only when there is no resume command). Turns read as a conversation,
   oldest first: in a thread of several turns each starts with a small ink-2 line "14:22 ·
   answered"; the question is the UI sans at weight 600 (the user's words), the answer or final
   report the reading serif from light markdown. An empty question reads "Default instruction:
-  work out what is being asked" in ink-2 regular. A hairline separates turns, with 22px above
+  look into the ticket and find its PRs for more context" in ink-2 regular. A hairline separates turns, with 22px above
   and 10px below; the head-to-first-turn gap is 8px with no hairline. The source link switches
   tab, scrolls to the source (smooth unless reduced motion is asked for) and gives it a static
   2px accent outline for 2 s. A done thread drops to ink-2 as a whole.
@@ -357,7 +378,7 @@ light and 4.68 in dark (ink-2 on mute-t).
   (paragraphs, lists, inline code on the band tint, bold, underlined https and Slack
   `<url|label>` links). It is built from DOM nodes only, never innerHTML. A leading `[TAG]` is
   stripped from the text and shown as the Error word marker. The head line starts with the run's
-  "Dealt with" checkbox and ends with a "Follow up" text button flush right; the follow-up panel
+  "Follow up" button and ends with its "Done" checkbox and label flush right; the follow-up panel
   opens under the reply. A done run drops its date, reply, links and markers to ink-2. A run's
   mentions sit in a `<details>` whose summary names the senders with their avatars ("2 mentions:
   Bob, Eve"), as Notifications rows with the same controls.
