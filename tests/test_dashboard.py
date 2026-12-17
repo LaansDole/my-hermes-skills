@@ -260,11 +260,18 @@ class RepliesTest(Base):
         self.assertEqual([i["session_id"] for i in dash.replies(DIGEST, q="ancient")["items"]], ["old"])
         r = dash.replies(DIGEST, limit=1, offset=1)
         self.assertEqual((r["total"], [i["session_id"] for i in r["items"]]), (3, ["s2"]))
-        self.assertEqual(dash.replies(EXTRA), {"items": [], "total": 0})
+        self.assertEqual(dash.replies(EXTRA), {"items": [], "total": 0, "open": 0})
         hours = lambda h: [i["session_id"] for i in dash.replies(DIGEST, hours=h)["items"]]
         self.assertEqual((hours(1.5), hours(3), hours(24 * 30)), (["s1"], ["s1", "s2"], ["s1", "s2", "old"]))
         with self.assertRaises(dash.BadRequest):
             dash.replies("zzz000")
+
+    def test_open_counts_the_replies_not_done(self):  # the Bot replies badge
+        r = dash.replies(DIGEST, hours=3)
+        self.assertEqual(r["open"], 1)  # s1; s2 is silent
+        self.assertEqual(dash.replies(DIGEST, hours=3, q="no such text")["open"], 1)  # a search does not change it
+        dash.set_triage(next(i["key"] for i in r["items"] if i["session_id"] == "s1"), done=True)
+        self.assertEqual(dash.replies(DIGEST, hours=3)["open"], 0)
 
     def test_mentions_window_and_dedupe(self):
         ms = dash.mentions(DIGEST, hours=24)["items"]
@@ -276,7 +283,7 @@ class RepliesTest(Base):
 
     def test_missing_state_db(self):
         (self.home / "state.db").unlink()
-        self.assertEqual(dash.replies(DIGEST), {"items": [], "total": 0})
+        self.assertEqual(dash.replies(DIGEST), {"items": [], "total": 0, "open": 0})
         self.assertEqual(dash.mentions(DIGEST)["items"], [])
         self.assertFalse((self.home / "state.db").exists())  # a read-only open creates nothing
 
@@ -293,6 +300,12 @@ class ActivityTest(Base):
                                                  "outcome", "status"])
         self.assertEqual(len(dash.activity(DIGEST, limit=2)["items"]), 2)
 
+    def test_total_and_errors(self):  # the bar's "N of total" and the Activity badge
+        a = dash.activity(DIGEST, limit=2)
+        self.assertEqual((len(a["items"]), a["total"], a["errors"]), (2, 7, 2))
+        self.assertEqual(dash.activity(DIGEST, hours=24 * 3650)["errors"], 2)
+        self.assertEqual(dash.activity(DIGEST, hours=1e-6)["errors"], 0)  # none ended in the last instant
+
     def test_missing_db(self):
         (self.home / "cron" / "executions.db").unlink()
         self.assertEqual(dash.activity(DIGEST)["items"], [])
@@ -301,14 +314,16 @@ class ActivityTest(Base):
 class ReviewsTest(Base):
     def test_empty_state(self):
         r = dash.reviews()
-        self.assertEqual(r["rows"], [])
+        self.assertEqual((r["rows"], r["running"], r["setup"]), ([], 0, True))
         self.assertTrue(r["note"])
 
     def test_rows(self):
         Path(os.environ["SLACK_REVIEW_STATE"]).write_text(json.dumps({"acme/api#812": {
             "session": "R0", "agent": "omp", "created": self.now, "last_run": self.now,
             "runs": 2, "rev": "a" * 40, "pid": None, "pending": []}}))
-        rows = dash.reviews()["rows"]
+        r = dash.reviews()
+        rows = r["rows"]
+        self.assertEqual(r["running"], 0)  # the Reviews badge counts STATUS "running"
         self.assertEqual(len(rows), 1)
         self.assertEqual({k: rows[0][k] for k in ("TARGET", "AGENT", "SESSION", "RUNS", "REV", "STATUS")},
                          {"TARGET": "acme/api#812", "AGENT": "omp", "SESSION": "R0", "RUNS": "2",
@@ -1490,8 +1505,8 @@ class TriageHttpTest(TriageBase, HttpBase):
         self.assertEqual(row.count("c.tick"), 1)
         for fn in ("function runCard(", "function fuThread("):  # head lines: Follow up left, Done right
             head = page[page.index(fn):]
-            head = head[head.index("class: 'run-head'}, "):head.index("c.panel")]
-            self.assertTrue(head.startswith("class: 'run-head'}, c.more,"), fn)
+            head = head[head.index("class: 'run-head'"):head.index("c.panel")]
+            self.assertRegex(head, r"^class: 'run-head'[^}]*\}, c\.more,", fn)
             self.assertLess(head.index("stamp("), head.index("c.tick"), fn)
             self.assertRegex(head, r"c\.tick\),\s+(r\.silent|el\('p')", fn)  # the last child of the head
 
@@ -1528,15 +1543,15 @@ class TriageHttpTest(TriageBase, HttpBase):
         page = self.req("GET", "/")[2]
         for want in ("role: 'radiogroup'", "role: 'radio'", "'aria-checked'", "'aria-pressed'",  # segmented, toggles
                      "['24h', '24h'], ['3d', '3d'], ['7d', '7d'], ['2w', '2w']",
-                     "scopes: SCOPES, scope: '24h'", "'in the last ' + SPAN[F[name].scope]",
+                     "scoped: true", "'in the last ' + SPAN[SCOPE]",
                      "'Asks you only'", "'Hide done'", "'Show silent'", "'Has follow-up'", "'Running only'",
                      "'Agent only'", "'Errors only'", "'Clear all'", "'Remove filter: '", "'Filters ('",
                      "'Search sender, source or text'", "'Search replies and mentions'", "e.key !== '/'",
                      'id="filters-notifications"', 'id="filters-replies"', 'id="filters-followups"',
                      'id="filters-activity"', "position: sticky", "' of '", "'Nothing matches '",
-                     # storage: v2 per tab, v1 (Window + Today only) migrated; old scopes mapped
-                     "localStorage.setItem('smw-filters'", "{v: 2, tab, ...F}", "s.v === 1 ? migrate(s)",
-                     "f.scope = scopeOf(got.scope)", "'&hours=' + hoursOf(F.replies.scope)",
+                     # storage: v3, one scope for the list tabs; v2 and v1 migrated; old scopes mapped
+                     "localStorage.setItem('smw-filters'", "{v: 3, tab, scope: SCOPE, ...F}",
+                     "if (s.v === 1) s = migrate(s)", "out.scope = scopeOf(used)", "'&hours=' + HOURS[scope]",
                      "'Keeps ' + plural(r.days, 'day')",
                      # colour: every role has an ink and a tint; chips, pills, avatars
                      "--ask:", "--follow:", "--ok:", "--err:", "--info:", "--accent-t:", "--ask-t:",
@@ -1566,6 +1581,64 @@ class TriageHttpTest(TriageBase, HttpBase):
         js = src + f"console.log(JSON.stringify({json.dumps(list(cases))}.map(scopeOf)))"
         out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
         self.assertEqual(json.loads(out.stdout), list(cases.values()), out.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_pure_helpers(self):
+        """Badge counts, the shared scope's storage migration, reply sections, source pills, the
+        clamp's ellipsis rule: the page's own functions, run in node."""
+        page = self.req("GET", "/")[2]
+        src = page[page.index("// --- pure:"):page.index("// --- end pure")]
+        js = src + r"""
+const assert = require('assert');
+const eq = assert.deepStrictEqual;
+// badges
+const m = o => ({sender: 'Bob', channel: '#dev', text: 'fyi', at: 'Fri 2026-11-20 15:11', ...o});
+eq(askCount([m({text: 'can you?'}), m({text: 'can you?'}), m({text: 'ok?', triage: {done: true}}), m({})]), 2);
+eq(askCount([m({})]), 0);
+const now = Date.parse('2026-12-17T10:00:00Z'), iso = h => new Date(now - h * 3600000).toISOString();
+const fus = [{id: '1', session: 'A', at: iso(1)}, {id: '2', session: 'B', at: iso(100)},
+  {id: '3', session: 'C', at: iso(1), triage: {done: true}}, {id: '4', session: 'A', at: iso(90)}];
+eq(openThreads(fus, now - 24 * 3600000), 1);
+eq(openThreads(fus, now - 336 * 3600000), 2);
+// storage: one scope; a v2 state keeps the scope of the tab that was open
+eq(restore(null).scope, '24h');
+eq(restore({v: 9, scope: '7d'}).scope, '24h');
+const v2 = {v: 2, tab: 'replies', notifications: {scope: '3d', asks: true},
+  replies: {scope: '7d', q: 'x', silent: true, hasfu: 'yes'}, followups: {scope: '2w'}};
+const r = restore(v2);
+eq([r.scope, r.tab, r.notifications.asks, r.replies.q, r.replies.silent, r.replies.hasfu, 'scope' in r.replies],
+  ['7d', 'replies', true, 'x', true, false, false]);
+eq(restore({...v2, tab: 'activity'}).scope, '3d');
+eq(restore({...v2, tab: 'notifications', notifications: {scope: 'away'}}).scope, '7d');
+eq(restore({v: 2, tab: 'followups', followups: {scope: 'all'}}).scope, '2w');
+const v1 = restore({v: 1, win: 72, silent: true, 'hidedone-f': true});
+eq([v1.scope, v1.replies.silent, v1.followups.hidedone], ['3d', true, true]);
+eq(restore({v: 1, win: 72, today: true}).scope, '24h');
+const v3 = restore({v: 3, tab: 'followups', scope: '2w', followups: {hidedone: true}, activity: {erronly: true}});
+eq([v3.scope, v3.tab, v3.followups.hidedone, v3.activity.erronly], ['2w', 'followups', true, true]);
+// reply sections
+const s = sections('ACTION PLAN\n- do x\n\n2. Review:\nNone.\n\n**REPLY**\n- None\n\nNO ACTION\n- Bob: fyi');
+eq(s.parts, [{label: 'Action plan', body: '- do x'}, {label: 'No action', body: '- Bob: fyi'}]);
+eq(noneLine(s.none), 'Review, Reply: none');
+eq(sections('Reply to Bob today.\nReview it.'), {parts: [{label: null, body: 'Reply to Bob today.\nReview it.'}], none: []});
+eq(sections('intro\nREVIEW\n- a'), {parts: [{label: null, body: 'intro'}, {label: 'Review', body: '- a'}], none: []});
+eq(noneLine([]), '');
+// source pills: one per label
+eq(pillLabels({sender: 'Jira', channel: 'Jira OPS-12', text: 'OPS-12 moved, see OPS-1 and UTF-8'}),
+  [['t-ok', 'Jira OPS-12'], ['t-ok', 'Jira OPS-1']]);
+eq(pillLabels({channel: '#dev', text: 'acme/api#12 and acme/api#12'}), [['t-accent', '#dev'], ['t-mute', 'PR api#12']]);
+eq(pillLabels({channel: 'DM', text: 'AB-1 BC-2 CD-3 DE-4'}).length, 4);  // the source, then at most three
+// the ellipsis: only for a cut mid-sentence
+eq([midSentence('It ends here.', false), midSentence('She said "stop."', false), midSentence('cut in the mid', false),
+  midSentence('cut in the mid', true)], [false, false, true, false]);
+eq([statusNote({outcome: 'sent', status: 'completed'}), statusNote({outcome: 'error', status: 'timeout'})],
+  ['', 'status timeout']);
+eq([awayShown(null), awayShown({dismissed: false, retired: false}), awayShown({retired: true}),
+  awayShown({dismissed: true})], [false, true, false, false]);
+console.log('ok');
+"""
+        out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.stdout.strip(), "ok", out.stderr)
 
 
 # --- sessions named in notifications / bot replies: row chips and auto threads -------------------
@@ -1834,6 +1907,19 @@ class AwayTest(AwayBase):
         self.assertAlmostEqual(datetime.fromisoformat(a["to"]).timestamp(), self.rec["to"], delta=1)
         dash.set_triage(PA1, done=True)
         self.assertEqual(dash.status()["away"]["open"], 2)
+
+    def test_the_header_line_retires(self):  # all done, or 24 h after the window ended
+        self.assertFalse(dash.status()["away"]["retired"])
+        for key in (PA1, PA2, PA3):
+            dash.set_triage(key, done=True)
+        a = dash.status()["away"]
+        self.assertEqual((a["open"], a["retired"], a["dismissed"]), (0, True, False))
+        self.assertEqual(len(dash.mentions(away=True)["items"]), 3)  # the "Away" scope still lists them
+
+    def test_the_header_line_retires_after_a_day(self):
+        self.write_state([{**self.rec, "to": self.now - 25 * 3600}])
+        a = dash.status()["away"]
+        self.assertEqual((a["open"], a["retired"]), (3, True))
 
     def test_no_catchup_is_null(self):
         for content in (None, "{not json", json.dumps([1]), json.dumps({"last_ts": "1"}),
