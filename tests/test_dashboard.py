@@ -10,6 +10,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import sqlite3
@@ -218,6 +219,16 @@ class JobsTest(Base):
 
 
 class RepliesTest(Base):
+    def test_parse_kind_line(self):  # a digest add-on's `Kind:` line (not a DM) becomes `kind`
+        text = ("NEW MENTIONS: 1   now: Wed 2026-12-09 09:30 +07\n\n"
+                "### Mention 1 -- Jira ABC-5 -- from Bob at Tue 2026-12-08 23:28\n"
+                "Ticket: ABC-5 Access UX\nKind: Jira review on your ticket (assigned back to you)\n"
+                "Mention: Review: two things to address before merge\nJira class: FIX\n```\n")
+        m, = dash.parse_mentions(text)
+        self.assertEqual((m["kind"], m["dm"], m["text"]),
+                         ("Jira review on your ticket (assigned back to you)", 0,
+                          "Review: two things to address before merge"))
+
     def test_parse_mentions(self):
         ms = dash.parse_mentions(INTRO + OUT1 + PROMPT)
         self.assertEqual(ms, [
@@ -1450,7 +1461,7 @@ class TriageHttpTest(TriageBase, HttpBase):
 
     def test_page_has_the_follow_up_ui_and_no_innerhtml(self):
         page = self.req("GET", "/")[2]
-        for want in ("/api/triage", "/api/followup", "/api/followups", "Dealt with: ", "Follow up",
+        for want in ("/api/triage", "/api/followup", "/api/followups", "'Done: ' + label", "Follow up",
                      "Your follow-up", "Ask a question, or tell the agent what to do",
                      "Include Slack thread and images", "'Ask'", "'Send to agent'",
                      "Ask answers here in about a minute.", "Open in Follow-ups",
@@ -1463,6 +1474,55 @@ class TriageHttpTest(TriageBase, HttpBase):
         tabs = [page.index(f'id="tab-{t}"') for t in ("replies", "followups", "activity")]
         self.assertEqual(tabs, sorted(tabs))
         self.assertNotRegex(page, r"\.(inner|outer)HTML\b|insertAdjacentHTML|document\.write")
+
+    def test_row_controls_follow_up_first_done_last(self):
+        page = self.req("GET", "/")[2]
+        # the controls: an outlined Follow up button, and a real label around the checkbox and "Done"
+        for want in ("class: isFollow(items) ? 'fu on' : 'fu', id: 'fu-' + id",
+                     "el('label', {class: 'tick'}, cb, 'Done')", "id: 'cb-' + id, 'aria-label': 'Done: ' + label",
+                     "button.fu {", "button.fu { min-height: 36px; }", ".tick { min-height: 36px; }",
+                     ".run-head .tick { margin-left: auto;"):
+            self.assertIn(want, page)
+        self.assertNotIn("Dealt with: ", page)
+        row = page[page.index("function mentionRow("):page.index("function mentionGroups(")]
+        self.assertLess(row.index("c.more,"), row.index("class: 'who'"))  # Follow up leads the row
+        self.assertLess(row.index("class: 'at num'}, stamp("), row.index("sep(), c.tick)"))  # Done ends the time line
+        self.assertEqual(row.count("c.tick"), 1)
+        for fn in ("function runCard(", "function fuThread("):  # head lines: Follow up left, Done right
+            head = page[page.index(fn):]
+            head = head[head.index("class: 'run-head'}, "):head.index("c.panel")]
+            self.assertTrue(head.startswith("class: 'run-head'}, c.more,"), fn)
+            self.assertLess(head.index("stamp("), head.index("c.tick"), fn)
+            self.assertRegex(head, r"c\.tick\),\s+(r\.silent|el\('p')", fn)  # the last child of the head
+
+    def test_follow_up_field_starts_with_the_default_instruction(self):
+        page = self.req("GET", "/")[2]
+        for want in ("const DEFAULT_MSG = 'Look into the ticket and find its PRs for more context.';",
+                     "const DEFAULT_Q = 'Default instruction: look into the ticket and find its PRs for more context';",
+                     # only without a draft: one the owner typed, or cleared on purpose, is kept
+                     "const draftOf = key => drafts.has(key) ? drafts.get(key) : DEFAULT_MSG;",
+                     "ta.value = draftOf(key);", "question: draftOf(key),"):
+            self.assertIn(want, page)
+        self.assertNotIn("work out what is being asked", page)
+
+    def test_css_colour_tokens_match_design_md(self):
+        design = (SCRIPT.parent.parent / "DESIGN.md").read_text()
+        front = design.split("---")[1]
+        want = {t: dict(re.findall(r'^    ([a-z0-9-]+): "(#[0-9a-f]{6})"$', block, re.M))
+                for t, block in re.findall(r"^  (light|dark):\n((?:    .+\n)+)", front, re.M)}
+        self.assertEqual((len(want["light"]), len(want["dark"])), (28, 28))
+        css = self.req("GET", "/")[2]
+        css = css[css.index("<style"):css.index("</style>")]
+        got = {}
+        for theme, block in zip(("light", "dark"), re.findall(r":root \{(.*?)\}", css, re.S)):
+            raw = {**got.get("light", {}), **dict(re.findall(r"--([a-z0-9-]+): ([^;]+);", block))}
+            resolve = lambda v: resolve(raw[v[6:-1]]) if v.startswith("var(--") else v  # noqa: E731
+            got[theme] = {k: resolve(raw[k]) for k in want[theme]}
+        self.assertEqual(got, want)
+        # no colour outside the two token blocks, and never pure black or white
+        self.assertEqual(sorted(set(re.findall(r"#[0-9a-f]{6}\b", css))),
+                         sorted(set(want["light"].values()) | set(want["dark"].values())))
+        self.assertNotRegex(css, r"#(000|fff)\b|#(000000|ffffff)\b")
 
     def test_page_has_the_filter_bar_and_the_colour_tokens(self):
         page = self.req("GET", "/")[2]

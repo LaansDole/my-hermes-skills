@@ -1009,8 +1009,8 @@ NOTE_NEW = ("The user picked the Slack notification below on their mention dashb
 NOTE_AGAIN = ("This is the same session as your earlier run on this Slack notification. The user "
               "sent a new instruction from their mention dashboard. Do not redo earlier work. "
               "You still work READ ONLY.")
-NOTE_DEFAULT = ("Follow up on this notification: work out what is being asked and do the "
-                "read-only part")
+NOTE_DEFAULT = ("Follow up on this notification: look into the ticket and find its PRs (GitHub, "
+                "read only) for more context, then report what is being asked")
 NOTE_CONTEXT = """
 
 ## Slack thread and images (gathered by the dashboard)

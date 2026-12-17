@@ -1378,8 +1378,9 @@ class FollowupTest(Env):
         self.assertTrue(r["ok"])
         text, tgts, _ = self.launches[0]
         self.assertEqual(tgts, ["followup:" + FKEY[-10:]])
-        self.assertIn("Follow up on this notification: work out what is being asked and do the "
-                      "read-only part", text)
+        self.assertEqual(rs.NOTE_DEFAULT, "Follow up on this notification: look into the ticket and "
+                         "find its PRs (GitHub, read only) for more context, then report what is being asked")
+        self.assertIn(rs.NOTE_DEFAULT, text)
         self.assertEqual(list(self.table()), ["followup:1234567890"])
 
     def test_resume_owned_session(self):

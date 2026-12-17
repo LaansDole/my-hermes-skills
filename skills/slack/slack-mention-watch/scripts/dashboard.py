@@ -53,6 +53,8 @@ SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # ids end up in a file name 
 HEAD = re.compile(r"### Mention \d+ -- (.*) -- from (.*) at (\w{3} \d{4}-\d\d-\d\d \d\d:\d\d)$")
 AWAY = re.compile(r"AWAY: (.+?) -> (.+?) \((.+?)\)$")  # line 2 of a catch-up digest
 KIND_DM = re.compile(r"Kind: direct message \((\d+) unanswered\)$")
+# any other `Kind: <what>` line (e.g. `Kind: Jira review on your ticket`, from a digest add-on)
+KIND = re.compile(r"Kind: (.{1,80})$")
 MAX_HOURS = 24 * 90
 NOTE_MAX, HOOK_TIMEOUT, ASK_TIMEOUT = 4000, 90, 180  # chars, seconds, seconds
 RETENTION_DAYS, RETENTION_EVERY, PRUNE_TIMEOUT = 14, 6 * 3600, 120  # days, seconds, seconds
@@ -292,6 +294,8 @@ def parse_mentions(text):
                 cur["review"] = (cur["review"] + "\n" + line[8:]).strip()
             elif KIND_DM.match(line):  # a DM conversation: how many messages wait for an answer
                 cur["dm"] = int(KIND_DM.match(line)[1])
+            elif k := KIND.match(line):  # shown as a chip; a review of the owner's work asks them
+                cur["kind"] = k[1].strip()
     for cur in out:
         cur["block"] = cur["block"].rstrip()
     return out
@@ -1768,9 +1772,18 @@ button.link { min-height: 0; padding: 4px 0; background: none; border: 0; border
               color: var(--accent); text-align: inherit; }
 button.link:hover:not(:disabled), button.link:active:not(:disabled) {
   background: none; text-decoration: underline; text-underline-offset: 3px; }
+/* "Follow up" leads a row or a head line: a small quiet outline, in the follow tint while the row
+   has an open follow-up (the word stays, so it is never colour alone) */
+button.fu { min-height: 28px; padding: 2px 10px; align-self: start; justify-self: start;
+            color: var(--fg, var(--ink)); font-size: 0.8125rem; white-space: nowrap; }
+button.fu.on, button.fu.on:hover:not(:disabled), button.fu.on:active:not(:disabled) {
+  background: var(--follow-t); border-color: var(--follow); color: var(--follow); }
+button.fu.on:hover:not(:disabled), button.fu.on:active:not(:disabled) {
+  box-shadow: inset 0 0 0 1px var(--follow); }
 label { display: inline-flex; align-items: center; gap: 8px; }
 @media (width <= 640px) {
   button, input[type=datetime-local], input[type=search] { min-height: 44px; }
+  button.fu { min-height: 36px; }
 }
 
 /* header band: one block per watched job */
@@ -1893,7 +1906,7 @@ h2 span { font-weight: 400; color: var(--ink-2); }
    recedes to ink-2 as a whole (never struck through), a row inside a run sets its own. */
 .row, .run { --fg: var(--ink); --dim: initial; --dim-t: initial; }
 .row.done, .run.done { --fg: var(--ink-2); --dim: var(--ink-2); --dim-t: var(--mute-t); }
-.row { display: grid; grid-template-columns: 24px 184px 240px minmax(0, 1fr) 264px; gap: 4px 24px;
+.row { display: grid; grid-template-columns: 88px 184px 240px minmax(0, 1fr) 264px; gap: 4px 24px;
        padding: 20px var(--pad); border-bottom: 1px solid var(--rule);
        transition: background-color 150ms ease-out; }
 .row:hover, .row:focus-within { background: var(--wash); }
@@ -1903,7 +1916,8 @@ h2 span { font-weight: 400; color: var(--ink-2); }
 .fold > summary { display: block; padding: 12px var(--pad); }
 .fold[open] > summary { border-bottom: 1px solid var(--rule); }
 .fold .row:last-child { border-bottom: 0; }
-.tick { align-self: start; padding: 4px 4px 4px 0; cursor: pointer; }
+/* the "Done" checkbox and its word, at the end of the time line */
+.tick { gap: 6px; vertical-align: top; color: var(--ink-2); white-space: nowrap; cursor: pointer; }
 .who { display: flex; gap: 8px; font-weight: 600; color: var(--fg); overflow-wrap: anywhere; }
 .who > span:last-child { min-width: 0; }
 .src { display: flex; flex-wrap: wrap; align-content: start; align-items: start; gap: 4px 6px;
@@ -1922,10 +1936,9 @@ h2 span { font-weight: 400; color: var(--ink-2); }
 /* a small line of mixed parts (time, chips, an avatar, a link, a pill) */
 .line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .extra { margin-top: 4px; color: var(--ink-2); font-size: 0.8125rem; overflow-wrap: anywhere; }
-/* time and actions on one line, flush right: "14:19 · Open · Follow up" */
+/* time and actions on one line, flush right: "14:19 · Open · [ ] Done" */
 .at { text-align: right; color: var(--ink-2); }
 .at .when, .at a { white-space: nowrap; }
-.at button.link { padding-block: 0; }
 .panel { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule); }
 .panel .lab { display: block; margin-bottom: 6px; font-family: var(--ui); font-weight: 600; }
 .panel .opt { margin-top: 10px; }
@@ -1935,18 +1948,19 @@ h2 span { font-weight: 400; color: var(--ink-2); }
 code.cmd { padding: 1px 4px; border-radius: 3px; background: var(--band); font: 0.8125rem var(--mono); }
 /* where a follow-up's source link lands: outlined for a moment (static, so reduced motion keeps it) */
 .jump { outline: 2px solid var(--accent); outline-offset: -2px; }
-@media (width <= 1000px) { .row { grid-template-columns: 24px 130px 130px minmax(0, 1fr) 190px; } }
-@media (width <= 640px) {  /* stacked record: sender and time, source and actions, then the text */
-  .row { grid-template-columns: 24px minmax(0, 1fr) auto; gap: 2px 12px; }
-  .row .tick { grid-area: 1 / 1; }
-  .row .who { grid-area: 1 / 2; }
-  .row .src { grid-area: 2 / 2; align-self: center; }
-  .row .body { grid-area: 3 / 1 / auto / -1; }
+@media (width <= 1000px) { .row { grid-template-columns: 88px 130px 130px minmax(0, 1fr) 190px; } }
+@media (width <= 640px) {  /* stacked record: sender and time, source and actions, Follow up, the text */
+  .row { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; }
+  .row .who { grid-area: 1 / 1; }
+  .row .src { grid-area: 2 / 1; align-self: center; }
+  .row > .fu { grid-area: 3 / 1; margin: 6px 0; }
+  .row .body { grid-area: 4 / 1 / auto / -1; }
   .at { display: contents; }
-  .at .when { grid-area: 1 / 3; }
-  .acts { grid-area: 2 / 3; }
+  .at .when { grid-area: 1 / 2; }
+  .acts { grid-area: 2 / 2; }
   .acts > .sep:first-child { display: none; }
-  .acts a, .at button.link { display: inline-block; padding-block: 8px; }
+  .acts a { display: inline-block; padding-block: 8px; }
+  .tick { min-height: 36px; }
 }
 
 /* bot replies and follow-up threads: pages, not cards. The head line sits on a full-width band,
@@ -1955,8 +1969,8 @@ code.cmd { padding: 1px 4px; border-radius: 3px; background: var(--band); font: 
 .run-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px;
             margin: 0 calc(-1 * var(--pad)) 6px; padding: 9px var(--pad); background: var(--band);
             border-top: 1px solid var(--rule); }
-.run-head .tick { align-self: center; padding: 0; }
-.run-head button.link { margin-left: auto; }
+.run-head .fu { align-self: center; }
+.run-head .tick { margin-left: auto; align-self: center; }
 .reply { margin-top: 8px; }
 .reply ul, .reply ol { padding-left: 1.4em; white-space: normal; }
 .run > .panel { margin-top: 16px; }
@@ -2359,8 +2373,11 @@ function collapse(items) {
   }
   return [...groups.values()];
 }
-const asksYou = g => g.some(x => /\?/.test(x.text || '') || !!x.review || /eyes/.test(x.reacted || '') || x.dm > 0);
-// --- triage: the "dealt with" checkbox and the follow-up panel
+const asksYou = g => g.some(x => /\?/.test(x.text || '') || !!x.review || /eyes/.test(x.reacted || '') || x.dm > 0
+  || /\breview\b/i.test(x.kind || ''));
+// A `Kind:` line other than a DM, as a chip: "Jira review on your ticket" -> "Review on your ticket".
+const kindLabel = k => { const s = String(k || '').replace(/^(jira|linear|slack)\s+/i, ''); return s && s[0].toUpperCase() + s.slice(1); };
+// --- triage: the "Done" checkbox and the follow-up panel
 const BLANK = {done: false, done_at: null, followup: false};
 const tri = m => m.triage || BLANK;
 const uid = k => uids.get(k) || uids.set(k, uids.size + 1).get(k);
@@ -2413,7 +2430,7 @@ async function send(key, mode) {
   busy.add(key);
   repaint();
   try {
-    await post('/api/followup', {key, mode, question: drafts.get(key) || '', thread: !noThread.has(key)});
+    await post('/api/followup', {key, mode, question: draftOf(key), thread: !noThread.has(key)});
     drafts.delete(key);
     flash(mode === 'ask' ? 'Asked. The answer shows up under Follow-ups in about a minute.'
       : 'Sent to the agent. Its session shows up under Follow-ups.');
@@ -2499,7 +2516,10 @@ function linkIds(root, ss) {
   }
   return root;
 }
-const DEFAULT_Q = 'Default instruction: work out what is being asked';
+const DEFAULT_Q = 'Default instruction: look into the ticket and find its PRs for more context';
+// What the follow-up field holds until the owner types: shown, editable, sent as it stands.
+const DEFAULT_MSG = 'Look into the ticket and find its PRs for more context.';
+const draftOf = key => drafts.has(key) ? drafts.get(key) : DEFAULT_MSG;  // a field cleared on purpose stays empty
 function recentItem(f) {
   const q = f.question || DEFAULT_Q;
   return el('li', null, el('span', {class: 'num'}, stamp(f.at)), ' \u00b7 ', statusWord(f), ' \u00b7 ',
@@ -2511,7 +2531,7 @@ function panel(id, keys) {
   const key = keys[0], sending = busy.has(key);
   const ta = el('textarea', {id: 'ta-' + id, rows: 3, maxlength: 4000,
     placeholder: 'Ask a question, or tell the agent what to do'});
-  ta.value = drafts.get(key) || '';
+  ta.value = draftOf(key);
   const thread = el('input', {type: 'checkbox', id: 'th-' + id});
   thread.checked = !noThread.has(key);
   thread.addEventListener('change', () => thread.checked ? noThread.delete(key) : noThread.add(key));
@@ -2550,16 +2570,18 @@ const MOVED = ['Moved back out of Done.', 'Marked as dealt with: moved to Done.'
 // target: the keys the follow-up panel is about (default: the row's own).
 function controls(id, items, label, okMsg, target) {
   const keys = items.map(x => x.key), open = openPanels.has(id);
-  const cb = el('input', {type: 'checkbox', id: 'cb-' + id, 'aria-label': 'Dealt with: ' + label});
+  const cb = el('input', {type: 'checkbox', id: 'cb-' + id, 'aria-label': 'Done: ' + label});
   cb.checked = isDone(items);  // a collapsed group ("sent twice") toggles every key in it
   cb.addEventListener('change', () => saveTriage(keys, {done: cb.checked}, okMsg[+cb.checked]));
-  const more = el('button', {type: 'button', class: 'link', id: 'fu-' + id, 'aria-expanded': String(open)}, 'Follow up');
+  const more = el('button', {type: 'button', class: isFollow(items) ? 'fu on' : 'fu', id: 'fu-' + id,
+    'aria-expanded': String(open)}, 'Follow up');
   more.addEventListener('click', () => {
     if (open) openPanels.delete(id); else openPanels.add(id);
     repaint();
     $(open ? 'fu-' + id : 'ta-' + id).focus();
   });
-  return {tick: el('label', {class: 'tick'}, cb), more, panel: open ? panel(id, target || keys) : null};
+  // more: "Follow up", first in the row; tick: the checkbox and the word "Done", last on the time line
+  return {tick: el('label', {class: 'tick'}, cb, 'Done'), more, panel: open ? panel(id, target || keys) : null};
 }
 // Slack message text as DOM nodes: ``` fences become mono blocks on the band tint, blank lines
 // (any number) one paragraph break; links and `code` come from inline().
@@ -2593,12 +2615,13 @@ function mentionRow(g, scope, plain) {
   const sessions = [...new Map(g.flatMap(x => x.sessions || []).map(s => [s.id, s])).values()];
   const c = controls(id, g, label, scope === 'n' ? MOVED : MARKED);
   return el('article', {class: 'row' + (isDone(g) ? ' done' : ''), id: 'm-' + (scope === 'n' ? '' : scope) + uid(m.key)},
-    c.tick,
+    c.more,
     el('span', {class: 'who'}, avatar(m.sender), el('span', null, m.sender)),
     el('span', {class: 'src'}, chanPill(m.channel), ...refPills({...m, review})),
     el('div', {class: 'body'},
-      asksYou(g) && !plain || m.dm || g.some(x => x.away) ? el('p', {class: 'flag line'},
+      asksYou(g) && !plain || m.dm || m.kind || g.some(x => x.away) ? el('p', {class: 'flag line'},
         asksYou(g) && !plain ? chip('t-ask', 'Asks you') : null, m.dm ? chip('t-info', 'Direct message') : null,
+        m.kind ? chip('t-follow', kindLabel(m.kind)) : null,
         g.some(x => x.away) ? chip('t-mute', 'While away') : null) : null,
       ...mentionText(id, m.text),
       m.dm > 1 ? el('p', {class: 'extra'}, m.dm + ' unanswered messages, the newest is shown') : null,
@@ -2611,7 +2634,7 @@ function mentionRow(g, scope, plain) {
       ...links.flatMap((x, i) => [sep(), el('a', {href: x.permalink,
         target: '_blank', rel: 'noopener noreferrer', 'aria-label': 'Open in Slack: ' + label
         + (links.length > 1 ? ' (' + (i + 1) + ' of ' + links.length + ')' : '')},
-        links.length > 1 ? 'Open ' + (i + 1) : 'Open')]), sep(), c.more)));
+        links.length > 1 ? 'Open ' + (i + 1) : 'Open')]), sep(), c.tick)));
 }
 // Newest first in each group: "Follow up" (flagged, not done), what asks the owner something, the
 // rest; bare "(no comment)" pings fold into one quiet line, dealt-with rows into "Done (n)".
@@ -2736,12 +2759,12 @@ function runCard(r) {
     fit();
   });
   return el('article', {class: 'run' + (tri(r).done ? ' done' : ''), id: 'run-' + uid(r.key)},
-    el('div', {class: 'run-head'}, c.tick, el('span', {class: 'who num'}, stamp(r.started_at)),
+    el('div', {class: 'run-head'}, c.more, el('span', {class: 'who num'}, stamp(r.started_at)),
       el('span', {class: 'quiet'}, r.model || 'model unknown'),
       r.silent ? chip('t-mute', 'Silent') : null,
       looksFailed(r.reply) ? chip('t-err', 'Error') : null,
       r.away ? chip('t-ask', 'Catch-up') : null, r.away ? el('span', {class: 'quiet num'}, win(r.away)) : null,
-      ...sessChips(r.sessions), c.more),
+      ...sessChips(r.sessions), c.tick),
     r.silent ? null : linkIds(el('div', {class: 'reply'}, ...(r.reply ? markdown(r.reply) : [el('p', null,
       '(no reply recorded for this run)')])), r.sessions),
     c.panel,
@@ -2855,13 +2878,13 @@ function fuThread(turns, byId) {
   const from = root === auto ? auto.sources.flatMap((k, i) => fromOf(k, auto.source_labels[i] || 'its source'))
     : fromOf(root.source_key, root.source_label || 'its source');
   return el('article', {class: 'run' + (isDone(turns) ? ' done' : ''), id: 'fth-' + oldest.id},
-    el('div', {class: 'run-head'}, c.tick,
+    el('div', {class: 'run-head'}, c.more,
       auto ? chip('t-auto', 'Auto')
         : chip(ask && agentTurn ? 't-mute' : ask ? 't-info' : 't-follow', ask && agentTurn ? 'Mixed' : ask ? 'Ask' : 'Agent'),
       auto ? el('span', {class: 'quiet'}, sessLabel(auto.auto_kind)) : null,
       el('span', {class: 'who num'}, stamp(newest.at)),
       statusWord({running: turns.some(f => f.running), status: newest.status}),
-      turns.length > 1 ? el('span', {class: 'quiet num'}, turns.length + ' turns') : null, c.more),
+      turns.length > 1 ? el('span', {class: 'quiet num'}, turns.length + ' turns') : null, c.tick),
     el('p', {class: 'extra from line'}, 'From', ...from,
       ctxs.length === 1 && ctxs[0] ? el('span', null, '\u00b7 ' + ctxs[0]) : null),
     auto && (auto.targets.length || auto.runs) ? el('p', {class: 'extra line'},
