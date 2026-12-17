@@ -1,7 +1,7 @@
 ---
 name: slack-mention-watch
 description: Use when the user asks about Slack pings, mentions or what they missed, wants @mention alerts or a triaged digest while away, or asks to start/stop/open the mention dashboard (local UI server); can opt-in auto-react (:eyes: to questions, :raised_hands: to thanks) and opt-in start a background read-only review agent for PRs it is asked to review.
-version: 2.18.0
+version: 2.19.0
 author: LaansDole
 license: MIT
 metadata:
@@ -601,31 +601,45 @@ or `slack_mention_watch_cron.py`, or a name starting with `slack-mention`. `--jo
 | Notifications | cron sessions in `~/.hermes/state.db` | Mentions the bot received in the last 24 h / 3 d / 7 d / 2 weeks, deduped by permalink, with their `Reacted:` and `review:` lines, a "Follow up" button at the start of the row (it opens the follow-up panel) and a "Done" checkbox at the end of its time line. Each row has the sender's initials avatar, a coloured source pill (`#channel`, `DM`, `Group DM`, and `Jira KEY` / `Linear KEY` / `PR repo#N` when the text names one) and an "Asks you" chip. A direct-message conversation has a "Direct message" chip and its count of unanswered messages; a block with any other `Kind: <what>` line (e.g. `Kind: Jira review on your ticket`, written by a digest add-on) gets a rose chip with that text minus a leading `Jira` / `Linear` / `Slack`, and counts as "Asks you" when it says `review`; an item of the newest catch-up has a "While away" chip. Slack links, `code` and code fences are rendered; text longer than four lines is cut with a "Show more" button. "Fetch live from Slack" runs `watch_mentions.py --recent <hours>` on click only (never on load or refresh) and shows its output. Filters: search, "Asks you only", "Hide done"; while a catch-up is recorded the time scope has a fifth segment, "Away": the items of the newest catch-up. |
 | Bot replies | same sessions | Each run that woke the model: date, model, the reply sent to Slack (or a Silent chip) and the mentions that run was given ("2 mentions: Bob, Eve"). A run whose input had an `AWAY:` line has a "Catch-up" chip and its window. Each run has its own "Follow up" button (left of its head line) and "Done" checkbox (right), and so has every mention inside it. Search; "Show silent", "Hide done", "Has follow-up" filters. |
 | Follow-ups | the triage file, plus the sessions named in notifications and bot replies | Every Ask and every agent session, grouped into threads (one per session; a follow-up of a follow-up joins its thread), newest activity first; the count is the threads that are not done. Each thread: a "Follow up" button, an ASK / AGENT / MIXED / AUTO chip, a status chip, one "Done" checkbox for all its turns, a link back to the root source, the resume command once, then the turns oldest first: your text, status, and the answer or final report. The Slack context that went along shows once per thread when every turn had the same, else per turn. A thread is in the time scope when any turn (for an auto thread, its session's last run) is. "Hide done", "Running only", "Agent only" filters. |
-| Activity | `~/.hermes/cron/executions.db` | Counts and a table: nothing new (gate suppressed the run), sent, error, missed. The run that made a catch-up tick is labelled "Catch-up" with its window. |
-| Reviews | `review_spawn.py --sessions` | The review session table. |
+| Activity | `~/.hermes/cron/executions.db` | Counts and a table (Claimed, Finished, Outcome, Detail): nothing new (gate suppressed the run), sent, error, missed. The tally counts every run on record ("200 of 986"); "Show older" loads more. The run that made a catch-up tick is labelled "Catch-up" with its window. |
+| Reviews | `review_spawn.py --sessions` | The review session table; without sessions, how to turn the review agent on (`SLACK_REVIEW_AGENT`). |
+
+A tab's badge counts what needs you there and is absent at zero: Notifications = asks not done,
+Bot replies = replies not done, Follow-ups = threads not done, Activity = runs that ended in an
+error (all four inside the time scope), Reviews = sessions running. Hover a badge for its
+meaning. How many items a tab lists is the tally in its filter bar ("12 of 12").
+
+On Notifications, `j` / `k` move down / up the rows, `x` ticks "Done" on the focused row and `f`
+opens its follow-up panel (Escape closes it). Each group heading has "Mark all done". Every tick
+can be taken back with "Undo" in the message line at the bottom of the window. In a bot reply
+the digest's section names show as small labels, sections that only say "None." as one closing
+line, and a resume command (`cd <dir> && omp --resume <id>`) has a "Copy" button.
 
 The status bar and the open tab refresh every 30 s. A mention only appears under Notifications
 once a digest run carried it; in alert mode (`--no-agent`) there are no cron sessions, so use the
 live fetch there.
 
-Away catch-up on the page (see "Away catch-up"): for 7 days after a catch-up a line under the
-header says "While you were away", the window, how many notifications it brought and how many
-are not dealt with, with "Show what I missed" (the "Away" scope) and "Dismiss". A paused job
+Away catch-up on the page (see "Away catch-up"): one line at the foot of the header reads "Away
+Wed 03:45–08:37 · 2 not done · Show · Dismiss". "Show" opens the "Away" scope. The line goes
+away when you dismiss it, when every notification of the catch-up is done, or 24 hours after
+the window ended; the "Away" scope and the "While away" chips stay. A paused job
 shows "Paused since <time> (<duration>)" and a "What's waiting?" button: on a click only, it
 runs the read-only `watch_mentions.py --since <paused at> --dms` and shows the output.
 `GET /api/status` carries `away: {from, to, duration, mentions, dms, notifications, open,
-dismissed, key}` (or `null`), `GET /api/mentions?away=1` its items, and `POST /api/waiting?job=<id>`
+dismissed, retired, key}` (or `null`; `retired`: the header no longer shows it),
+`GET /api/mentions?away=1` its items, and `POST /api/waiting?job=<id>`
 is the button.
 
 Every tab has a sticky filter bar under the tabs: search, a time-scope segmented control,
 toggle chips for the state filters, and on the right the tally ("7 of 365") and the tab's action.
-Notifications, Bot replies and Follow-ups share one time scope control: **24h**, **3d**, **7d**,
-**2w** (now minus 24 / 72 / 168 / 336 hours; default 24h on every tab). 2w is the whole
-retention window. The tab counts do not change. Filters that differ from the defaults show as
-removable chips on a second line with "Clear all" (per tab); when nothing matches, the page names
+Notifications, Bot replies and Follow-ups share one time scope: **24h**, **3d**, **7d**,
+**2w** (now minus 24 / 72 / 168 / 336 hours; default 24h). Changing it on one tab changes all
+three and the badges. 2w is the whole retention window. A search or a toggle that is on shows as a
+removable chip on a second line with "Clear all" (per tab); when nothing matches, the page names
 the filters and offers "Clear all". "/" focuses the search field. On a narrow screen the toggles
 sit behind a "Filters (n)" button. All filters and the active tab are remembered by the browser
-(localStorage key `smw-filters`, one set per tab; a 2.13.1 value is migrated, and a scope that no
+(localStorage key `smw-filters`: one scope, one set of filters per tab; a 2.14 to 2.18 value
+keeps the scope of the tab that was open, a 2.13.1 value is migrated, and a scope that no
 longer exists becomes the nearest one: Today -> 24h, 30 days / All -> 2w).
 
 **Retention.** Nothing older than `SLACK_DASHBOARD_RETENTION_DAYS` (default 14, `0` = off) is
@@ -787,7 +801,11 @@ gives `{items, open}` (and `note` when the sessions hook failed); each item has 
 `source_labels`, `agent`, `runs`, `status` (`running`, `idle`, `unknown`), `running`, `resume`
 and `answer` (the final report). `GET /api/mentions` items carry `key`, `triage`, `block` and
 `sessions` (`[{id, kind}]`); `GET /api/replies` items and their mentions carry `key`, `triage`
-and `sessions`; `GET /api/status` carries `followup_agent`, `ask_agent` and `retention`. `hours`
+and `sessions`, and the answer has `open` (the non-silent runs in `hours` that are not done,
+whatever `q` says); `GET /api/activity` takes `limit` and `hours` and answers `total` (every run
+on record) and `errors` (runs that ended in an error within `hours`; ever, without it);
+`GET /api/reviews` answers `running` (rows with STATUS `running`) and `setup` (no session is
+recorded); `GET /api/status` carries `followup_agent`, `ask_agent` and `retention`. `hours`
 on `/api/mentions` and `/api/replies` is above 0 and at most 2160; the page sends 24, 72, 168 or
 336, and nothing older than the retention window comes back whatever `hours` says.
 

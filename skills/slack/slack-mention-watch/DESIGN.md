@@ -242,22 +242,34 @@ custom properties in `dashboard.py` equal the frontmatter of this file.
 - Full width. There are no max-width or reading-measure caps on containers or prose, by the
   owner's rule.
 - Side padding is 48px on desktop and 16px at 640px or narrower.
-- At 640px or narrower, list rows reflow into stacked records (sender and time, then source and
-  actions, then text). Header actions wrap below the state sentence, and the tab strip scrolls
-  sideways.
+- One text column. A notification row is a grid with fixed tracks: the "Follow up" button (88px),
+  the sender (`clamp(12rem, 18vw, 16rem)`), the text, the time line. A bot reply and a follow-up
+  answer start at the same x (the inset: the two leading tracks and their 24px gaps), so the
+  reading text is one straight edge down every tab. A long sender name or source pill wraps
+  inside its track and never moves the text.
+- At 900px or narrower, list rows reflow into stacked records (sender and time, then source and
+  actions, then text) and the inset is 0. At 640px or narrower header actions wrap below the
+  state sentence, and the tab strip scrolls sideways.
 - Nothing scrolls horizontally at any width: `overflow-wrap: anywhere` is set on the body, so a
   long name, model or command wraps.
 
 ## Components
 
-- **Header band** (one per watched job): the job name and schedule in small text, the state
-  sentence ("Paused until Wed 25 Nov, 08:00" / "Paused" / "Running · next check HH:MM"), and a
-  last-check line. While a job is paused, its stale next run time is never shown. Actions sit on the
-  right.
+- **Header band** (one per watched job): the job name and schedule in small text (the job id is
+  the name's tooltip, not on the page), the state sentence ("Paused until Wed 25 Nov, 08:00" /
+  "Paused" / "Running · next check HH:MM"), and a last-check line. While a job is paused, its
+  stale next run time is never shown. Actions sit on the right. A duration in brackets never
+  breaks across lines.
 - **Actions:** exactly one filled primary for the action that matters now (Resume now while
-  paused, Pause while running). Pause until uses a datetime-local input. Cancel scheduled resume
-  appears only when a helper job exists. All other controls are quiet 1px edge outlines with a 6px
-  radius.
+  paused, Pause while running), then "What's waiting?" and Cancel scheduled resume when they
+  apply, then the datetime-local input and "Pause until" as one group that wraps together. All
+  other controls are quiet 1px edge outlines with a 6px radius. A disabled button has the
+  not-allowed cursor, a busy one the progress cursor.
+- **Away line:** one small line at the foot of the header band, never a box: "Away Wed
+  03:45–08:37 · 2 not done · Show · Dismiss" (both dates when the window spans days; the full
+  window is the tooltip). "Show" and "Dismiss" are text buttons. The line goes away when it is
+  dismissed, when every notification of the catch-up is done, or 24 hours after the window
+  ended; the "Away" scope stays.
 - **Pause-progress rule** (the signature): a 3px full-width track in `track`, filled with `ask` up
   to the elapsed share. A 2x9px `ask` tick marks the current point, so the rule reads as progress
   even near 0% or 100%. Labels: "Paused ..." on the left, time left in the centre, "Resumes ..." on
@@ -275,13 +287,20 @@ custom properties in `dashboard.py` equal the frontmatter of this file.
   "Open in Follow-ups: omp review session 01a2374c".
 - **Pills** (source): rounded (999px), sentence case, weight 600. A channel "#name" is accent, a
   DM is info, "Jira KEY" is ok, "Linear KEY" is follow, "PR repo#N" and "Bot reply" are mute. The
-  Jira, Linear and PR pills are read from the mention text (at most three) and sit beside the
-  channel pill. A long channel name is cut with an ellipsis; the full name is in the title.
+  Jira, Linear and PR pills are read from the mention text (at most three) and sit under the
+  sender's name, after the source pill. A label shows once: a source that is itself "Jira
+  OPS-12" and that key in the text are one pill. A long channel name is cut with an ellipsis;
+  the full name is in the title.
 - **Avatars:** a 24px circle with the sender's initials before the name, in one of six role
   tints chosen by a hash of the name, so a sender always has the same colour. It is aria-hidden.
   Used in notification rows, a run's mentions line and a follow-up's source line.
-- **Tabs:** Notifications, Bot replies, Follow-ups, Activity, Reviews, each with a count pill in
-  tabular numerals: ask tint on Notifications, follow tint on Follow-ups, mute elsewhere. They
+- **Tabs:** Notifications, Bot replies, Follow-ups, Activity, Reviews. A tab's badge counts what
+  needs the owner there, in tabular numerals on the tab's tint, and is absent at zero:
+  Notifications = asks not done in the scope (ask), Bot replies = replies not done in the scope
+  (accent), Follow-ups = threads not done in the scope (follow), Activity = runs that ended in
+  an error in the scope (err), Reviews = sessions running (ok). The badge's tooltip says what it
+  counts ("6 asks not done in the last 24 hours"); the same words are part of the tab's
+  accessible name. How many items a tab lists is the filter bar's tally, not the badge. Tabs
   follow the ARIA tablist pattern, work from the keyboard, and keep their state in the URL hash.
   The active tab is ink at weight 600 with a 2px accent underline. On mobile, tabs have 10px
   horizontal padding so the focus ring clears the label. "Page refreshed HH:MM" sits at the right
@@ -290,33 +309,42 @@ custom properties in `dashboard.py` equal the frontmatter of this file.
   tint, sticky under the tabs, full width, no box. Left to right:
   1. Search (Notifications and Bot replies): a drawn magnifier, a clear button when there is
      text, "/" focuses it, Escape clears it. The field is a control, capped at 340px.
-  2. Time scope: a segmented control (ARIA radiogroup, one tab stop, arrow keys move), the same
-     four segments on Notifications, Bot replies and Follow-ups: 24h / 3d / 7d / 2w (2w = the
-     whole retention window). The selected segment is accent on accent tint.
+  2. Time scope: a segmented control (ARIA radiogroup, one tab stop, arrow keys move) with four
+     segments, 24h / 3d / 7d / 2w (2w = the whole retention window). It is one scope: changing
+     it on Notifications, Bot replies or Follow-ups changes all three and the badges. The
+     selected segment is accent on accent tint. Notifications has a fifth segment, "Away", while
+     a catch-up is recorded: a view of that catch-up that leaves the scope of the other tabs
+     alone.
   3. State filters: toggle chips (`aria-pressed`, 999px radius). A pressed chip takes its role
      tint, its role ink and a drawn check mark, so it is never colour alone. Notifications: Asks
      you only, Hide done. Bot replies: Show silent, Hide done, Has follow-up. Follow-ups: Hide
      done, Running only, Agent only. Activity: Errors only.
   4. The tally ("7 of 365", read out as "Showing 7 of 365 runs") and the tab's action ("Fetch
      live from Slack") flush right.
-  Controls are 36px high. Defaults: 24h on every tab, every toggle off.
-- **Active filters:** a second line in the bar, shown only when something differs from the
-  defaults: one removable accent chip per filter ("Asks you only ×", the × is drawn), then a
-  "Clear all" text button for the tab. Removing the last chip moves focus to the first control of
-  the bar. When Bot replies has older runs outside the loaded page, "N older runs not loaded ·
-  Show older" sits at the end of this line.
+  Controls are 36px high. Defaults: 24h, every toggle off.
+- **Active filters:** a second line in the bar, shown only when a search or a toggle is on: one
+  removable accent chip per filter ("Asks you only ×", the × is drawn), then a "Clear all" text
+  button for the tab. The time scope has no chip: its control shows it. Removing the last chip
+  moves focus to the first control of the bar. When Bot replies or Activity has older runs
+  outside the loaded page, "N older runs not loaded · Show older" sits at the end of this line.
 - **No match:** "Nothing matches Asks you only + Search: foo." with a "Clear all" button, in
   place of the list. An empty scope without filters keeps its own sentence, naming the span
   ("No mentions reached the bot in the last 3 days.").
 - **Mobile (640px or narrower):** the bar is three rows: search; the scope filling the width;
   "Filters (n)" (n = pressed toggles, `aria-expanded`) with the tally on its right. The button
   opens the toggle chips and the tab's action as further rows. Chips are 36px high there.
-- **Remembered:** every filter and the active tab are kept in localStorage (`smw-filters`,
-  version 2: one object per tab) and applied before the first fetch; the URL hash wins for the
-  tab. A version 1 value (2.13.1) is migrated: "Today only" and the Window become the scope. A
-  saved scope that no longer exists becomes the nearest one (Today -> 24h, 30 days / All -> 2w).
+- **Remembered:** the filters, the scope and the active tab are kept in localStorage
+  (`smw-filters`, version 3: one scope, one object of search and toggles per tab) and applied
+  before the first fetch; the URL hash wins for the tab. A version 2 value (one scope per tab)
+  keeps the scope of the tab that was open. A version 1 value (2.13.1) is migrated: "Today only"
+  and the Window become the scope. A saved scope that no longer exists becomes the nearest one
+  (Today -> 24h, 30 days / All -> 2w).
 - **Status line** (right of the tabs): "Keeps 14 days · Page refreshed 09:12" when retention is
   on; its tooltip names the last clean-up and what it deleted, or its error.
+- **Message line:** what the last action did ("Marked done."), on the band tint with a 1px edge
+  on top, stuck to the bottom of the window so it shows at any scroll position; absent when
+  there is nothing to say. Ticking "Done" adds an "Undo" text button. A message leaves after
+  10 s unless the pointer or the focus is on it; an error stays until the next message.
 - **Dividers**, strongest first. A group heading: 36px above, 8px below, a 1px rule in the edge
   colour. An item (notification row, bot-reply run, follow-up thread): a 1px rule with 20 to
   24px of space on both sides. Inside an item: hairlines in tight spacing (8 to 12px), so the
@@ -325,26 +353,35 @@ custom properties in `dashboard.py` equal the frontmatter of this file.
   with the item rule on its top edge, so the start of each one shows when scrolling. It is a
   flat field: no border box, no radius, no shadow. Notification rows are short and have no band.
 - **Notifications:** groups in this order, each newest first under a plain h3 heading with a
-  count pill: "Follow up" (only when something has an open follow-up; follow tint), "Asks you"
-  (ask tint), "Everything else". There are no eyebrow labels. Rows use fixed columns: a "Follow
-  up" button (a quiet 1px edge outline, 6px radius, 28px high, small text; it takes the follow
-  tint and ink while the row has an open follow-up), avatar and sender (600), source pills, text
-  (serif), and one right-aligned line "14:19 · Open · [ ] Done" (time in ink-2, ink-2
-  separators, a link, then a native checkbox in the accent colour inside a `<label>` with the
-  visible word "Done"; its accessible name is "Done: sender, time"). The "Asks you" chip sits on
-  its own line above the text and is left out under the "Asks you" heading. Identical messages
-  from the same minute collapse into one row with a "sent twice" note (Open 1 / Open 2). "(no
-  comment)" rows fold into one `<details>` line, and done rows into a second one, "Done (n)", at
-  the end. Done rows drop to ink-2 as a whole (sender, text, links) and their chips, pills and
-  avatar to ink-2 on the mute tint; they are never struck through. At 640px or narrower the
-  record stacks: sender and time, source and "Open · Done", the Follow up button, then the text;
-  the button and the Done label are 36px high there.
+  count pill and a quiet "Mark all done" text button (undone from the message line): "Follow up"
+  (only when something has an open follow-up; follow tint), "Asks you" (ask tint), "Everything
+  else". There are no eyebrow labels. Rows use the fixed tracks of Layout: a "Follow up" button
+  (a quiet 1px edge outline, 6px radius, 28px high, small text; it takes the follow tint and ink
+  while the row has an open follow-up), the sender track (avatar, name at 600, the source pills
+  under the name), text (serif), and one right-aligned line "14:19 · Open · [ ] Done" (time in
+  ink-2, ink-2 separators, a link, then a native checkbox in the accent colour inside a
+  `<label>` with the visible word "Done"; its accessible name is "Done: sender, time"). The
+  "Asks you" chip sits on its own line above the text and is left out under the "Asks you"
+  heading. Identical messages from the same minute collapse into one row with a "sent twice"
+  note (Open 1 / Open 2). "(no comment)" rows fold into one `<details>` line, and done rows into
+  a second one, "Done (n)", at the end. Done rows drop to ink-2 as a whole (sender, text, links)
+  and their chips, pills and avatar to ink-2 on the mute tint; they are never struck through. At
+  900px or narrower the record stacks: sender and time, source and "Open · Done", the Follow up
+  button, then the text; at 640px or narrower the button, the Open link and the Done label are
+  36px high.
+- **Keys** (Notifications): j / k move the focus down / up the rows that show (the focused row
+  has the accent focus ring), x ticks "Done" on it, f opens its follow-up panel; a small line
+  under the list names them (hidden at 640px or narrower). They are off while a field has the
+  caret.
 - **Mention text:** built from DOM nodes. Slack `<url|label>` and `<url>` links and bare https
   URLs become underlined links, `code` sits on the band tint, a ``` fence becomes a mono block on
   the band tint, and any run of blank lines is one paragraph break. Text is clamped to four
-  lines; a "Show more" / "Show less" text button (aria-expanded) shows only when the clamp cuts
-  something, and its state survives the refresh. Bot replies and follow-up answers are never
-  clamped. "Reacted:" names the reaction without colons and without an emoji.
+  whole lines: the cut is at a line edge, never through a line, and paragraph gaps close while
+  clamped. A code block shows as one line, "Code block, 16 lines", until the text is expanded.
+  An ellipsis ends the fourth line only when the cut is mid-sentence. A "Show more" / "Show
+  less" text button (aria-expanded) shows only when the clamp cuts something, and its state
+  survives the refresh. Bot replies and follow-up answers are never clamped. "Reacted:" names
+  the reaction without colons and without an emoji.
 - **Disclosure:** every `<summary>` is ink-2 with a drawn marker, a 6px border triangle that
   turns 90 degrees when open. It is never a glyph.
 - **Follow-up panel:** opens inline under the row text, set off by one hairline; the same panel
@@ -353,8 +390,10 @@ custom properties in `dashboard.py` equal the frontmatter of this file.
   weight 600) and "Send to agent" (filled in the follow rose; the one filled control of the
   panel). The field starts with the default instruction, "Look into the ticket and find its PRs
   for more context.", as editable text (not a placeholder); a draft the owner typed, or cleared
-  on purpose, is kept. One quiet line
-  says what each does. The row's last 3 follow-ups follow as hairline-separated lines: time, a
+  on purpose, is kept. While the field is empty, "Type a question to Ask." says why Ask is off
+  (the button's description for a screen reader too). One quiet line says what each does. Escape
+  closes the panel, keeps the draft and returns the focus to the "Follow up" button.
+  The row's last 3 follow-ups follow as hairline-separated lines: time, a
   status word, the question, an "Open in Follow-ups" text button.
 - **Follow-ups:** threads laid out like bot replies. Head line: the "Follow up" button, an ASK
   (info) / AGENT (follow) / MIXED (mute) chip, time, a status chip (running in ok with a pulsing
@@ -374,16 +413,27 @@ custom properties in `dashboard.py` equal the frontmatter of this file.
   every source that names the session; under it the targets as mute pills and the run count; its
   first turn reads "Started by the watcher: omp review session" in ink-2, then the final report.
   A failed sessions hook is one ink-2 line above the list.
-- **Bot replies:** a date and model line, then the reply body rendered from light markdown
+- **Bot replies:** a head line (date; the model only where it differs from the run before, and
+  always as the head line's tooltip), then the reply body rendered from light markdown
   (paragraphs, lists, inline code on the band tint, bold, underlined https and Slack
-  `<url|label>` links). It is built from DOM nodes only, never innerHTML. A leading `[TAG]` is
+  `<url|label>` links). It is built from DOM nodes only, never innerHTML. The digest's section
+  names (ACTION PLAN, REVIEW, REPLY, NO ACTION) show as small sentence-case labels in the UI
+  sans at weight 600 ("Action plan"), never uppercase; the sections that only say "None." close
+  the reply as one ink-2 line ("Review, Reply, No action: none"). A resume command in the text
+  (`cd <dir> && omp --resume <id>`) is mono on the band tint with a "Copy" text button, as on
+  Follow-ups. A leading `[TAG]` is
   stripped from the text and shown as the Error word marker. The head line starts with the run's
   "Follow up" button and ends with its "Done" checkbox and label flush right; the follow-up panel
   opens under the reply. A done run drops its date, reply, links and markers to ink-2. A run's
   mentions sit in a `<details>` whose summary names the senders with their avatars ("2 mentions:
   Bob, Eve"), as Notifications rows with the same controls.
 - **Activity:** counts as plain figures with labels, an "Errors only" toggle chip, and a hairline
-  table whose outcome column is a chip. Status is always a word plus a colour, never colour alone.
+  table: Claimed, Finished, Outcome (a chip), Detail. There is no status column: the outcome says
+  it, and a status the outcome does not imply is in Detail ("status timeout"). The tally counts
+  every run on record ("200 of 986"), with "Show older" for the rest. Status is always a word
+  plus a colour, never colour alone.
+- **Reviews:** the review session table. Without sessions, one sentence says the review agent is
+  opt-in and names the setting (`SLACK_REVIEW_AGENT` in `~/.hermes/.env`).
 - **States:** loading shows skeleton lines (2px radius), not spinners. Empty and error states are
   explicit sentences, never blank areas.
 

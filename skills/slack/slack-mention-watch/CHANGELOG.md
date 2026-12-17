@@ -2,6 +2,57 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:` in SKILL.md and add a matching section; the release workflow publishes it.
 
+## [2.19.0] - 2026-12-17
+
+### Added
+- Undo. Ticking "Done" (a row, a bot reply, a thread or a whole group) shows "Marked done. Undo"
+  in a message line stuck to the bottom of the window; "Undo" unticks everything that tick
+  changed, also when "Hide done" already took the row away. A message leaves after 10 s.
+- Mark all done. Each Notifications group heading ("Asks you", "Everything else", "Follow up")
+  has a quiet "Mark all done" button.
+- Keyboard triage on Notifications: `j` / `k` move down / up the rows, `x` ticks "Done" on the
+  focused row, `f` opens its follow-up panel, Escape closes the panel and returns to its button.
+  A small line under the list names the keys.
+- Resume commands in bot replies. A `cd <dir> && omp --resume <id>` (or `claude --resume <id>`)
+  in a reply or a mention is shown in mono with a "Copy" button, as on Follow-ups.
+- API: `away.retired` on `/api/status`; `open` on `/api/replies`; `total`, `errors` and an
+  optional `hours` on `/api/activity`; `running` and `setup` on `/api/reviews`.
+
+### Changed
+- Tab badges count what needs you, not how many items the tab lists, and are absent at zero:
+  asks not done (Notifications), replies not done (Bot replies), threads not done (Follow-ups),
+  runs that ended in an error (Activity), all inside the time scope, and running sessions
+  (Reviews). Each badge has a tooltip that says what it counts. The item count stays in the
+  filter bar's tally.
+- One time scope. 24h / 3d / 7d / 2w is shared by Notifications, Bot replies and Follow-ups:
+  changing it on one tab changes all three, and it no longer shows as a filter chip. The saved
+  per-tab scopes are migrated (the scope of the tab that was open is kept). "Away" stays a view
+  of Notifications only.
+- The away box is one line at the foot of the header: "Away Wed 03:45–08:37 · 2 not done · Show
+  · Dismiss". It goes away once every notification of the catch-up is done, or 24 hours after
+  the window ended (was: 7 days).
+- One text column. Notification text, bot replies and follow-up answers start at the same x on
+  every row and tab; the source pills sit under the sender's name. Rows stack at 900px or
+  narrower (was 640px, with overlapping columns between 641 and 760px).
+- The four-line clamp cuts at a line edge, shows a code block as one line ("Code block, 16
+  lines") until expanded, and ends in an ellipsis only when it cuts mid-sentence.
+- Bot replies show the digest's section names as small sentence-case labels ("Action plan")
+  and fold the sections that only say "None." into one closing line. The model is named only
+  where it differs from the run before (always in the head line's tooltip).
+- Wording: "Done" / "not done" everywhere ("Marked done.", "2 not done"); "dealt with" is gone.
+- Header: the job id moved to the job name's tooltip; "Pause until" sits next to its date field
+  as one group; a duration in brackets no longer breaks across lines.
+- Activity: the tally counts every run on record ("200 of 986", with "Show older"); the Status
+  column is gone (a status the outcome does not imply is in Detail).
+- Reviews without sessions says how to turn the review agent on (`SLACK_REVIEW_AGENT`).
+- The follow-up panel says "Type a question to Ask." while Ask is off; disabled buttons have the
+  not-allowed cursor.
+
+### Fixed
+- A source pill no longer repeats: a source "Jira OPS-12" and the same key in the text are one
+  pill.
+- Phone: the Open link, the "Done" label and the text buttons of the header are 36px high.
+
 ## [2.18.0] - 2026-12-17
 
 ### Added

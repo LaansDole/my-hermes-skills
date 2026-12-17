@@ -28,7 +28,7 @@ for each new mention while you're away. Python stdlib only.
 - Away catch-up: the first tick after a pause or a powered-off machine (4 h without a tick,
   `SLACK_MENTION_CATCHUP_MINS`) pages the search wider, adds unanswered direct messages
   (`SLACK_MENTION_DMS`), prints an `AWAY: <from> -> <to> (<duration>)` line and records the
-  window; the dashboard shows it as "While you were away" (details in `SKILL.md`).
+  window; the dashboard names it in an "Away" line under the header (details in `SKILL.md`).
 - Triage digest: instead of verbatim alerts, `watch_mentions.py --digest` feeds new mentions plus
   their threads (each line dated with weekday) to an LLM cron agent that sorts them into action
   plan / review / reply / no action; no LLM run when nothing is new. Thread context needs the user
@@ -55,7 +55,9 @@ for each new mention while you're away. Python stdlib only.
   itself (e.g. a PR review) shows as a chip on its notification and bot reply that opens its
   AUTO thread on Follow-ups, with status and final report from the sessions hook
   (`SLACK_DASHBOARD_SESSIONS_CMD`, default `review_spawn.py --sessions --json`). One time scope
-  on every tab: 24h / 3d / 7d / 2w. Nothing older than 14 days is shown or kept
+  shared by the list tabs: 24h / 3d / 7d / 2w. Tab badges count what needs you (asks, replies and
+  threads not done, errors, running reviews). `j` / `k` / `x` / `f` work the notification rows,
+  "Mark all done" clears a group, and every tick has an "Undo". Nothing older than 14 days is shown or kept
   (`SLACK_DASHBOARD_RETENTION_DAYS`, `0` = off): the dashboard prunes the watched jobs' old cron
   sessions with `hermes sessions prune` and drops old follow-ups (controls and guarantees in
   `SKILL.md`).
