@@ -49,7 +49,7 @@ for each new mention while you're away. Python stdlib only.
 - Dashboard: `python3 ~/.hermes/skills/slack/slack-mention-watch/scripts/dashboard.py --open`
   serves a local page (`http://127.0.0.1:8090`) with the mentions the bot received, its replies,
   run activity and review sessions, plus Pause / Resume / "Pause until" for the cron job. Each
-  notification and each bot reply has a "dealt with" checkbox and a follow-up panel: "Ask" gets a
+  notification and each bot reply has a "Follow up" button, a "Done" checkbox and a follow-up panel: "Ask" gets a
   quick answer from a small model, "Send to agent" hands it, the Slack thread and its images to a
   read-only coding-agent session; a Follow-ups tab lists them all. A session the watcher started
   itself (e.g. a PR review) shows as a chip on its notification and bot reply that opens its

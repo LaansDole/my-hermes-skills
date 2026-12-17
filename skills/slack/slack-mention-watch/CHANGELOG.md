@@ -2,6 +2,34 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:` in SKILL.md and add a matching section; the release workflow publishes it.
 
+## [2.18.0] - 2026-12-17
+
+### Added
+- Kind chip. A mention block with a `Kind: <what>` line other than a direct message (e.g. `Kind:
+  Jira review on your ticket`, written by a digest add-on) shows that text as a chip on its
+  notification row, minus a leading `Jira` / `Linear` / `Slack`; a kind that says `review` counts
+  as "Asks you".
+
+### Changed
+- Row controls swapped. "Follow up" is now a real outlined button at the start of every
+  notification row, bot-reply head line and follow-up thread head line (in the follow tint while
+  the row has an open follow-up). The checkbox moved to the end of the time line with a visible
+  label, "14:19 · Open · [ ] Done", and its accessible name is "Done: <sender>, <time>" (was
+  "Dealt with: ..."). On a phone the record stacks: sender and time, source and "Open · Done",
+  the Follow up button, then the text.
+- Default follow-up message. The follow-up field is prefilled with "Look into the ticket and
+  find its PRs for more context." so "Send to agent" (and "Ask") work with one click; a draft
+  you typed or cleared on purpose is kept. An empty question is listed as "Default instruction:
+  look into the ticket and find its PRs for more context", and the hook's default instruction
+  (`NOTE_DEFAULT` in `review_spawn.py`) is "Follow up on this notification: look into the ticket
+  and find its PRs (GitHub, read only) for more context, then report what is being asked".
+- New colour palette, "Indigo dusk", replacing the warm e-ink one: cool grey paper and slate
+  graphite grounds, an indigo accent and primary button, and the role hues moved off the indigo:
+  amber = needs you, rose = follow-ups and agents, green = running / done, red = error, cyan =
+  Ask and DMs. Same tokens, type, layout and motion; every text pair is WCAG AA in both themes
+  (lowest: 4.98 light, 4.71 dark). `DESIGN.md` has the tokens and the recomputed contrast, and a
+  test checks the CSS against it.
+
 ## [2.17.1] - 2026-12-07
 
 ### Fixed

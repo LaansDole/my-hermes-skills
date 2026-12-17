@@ -1,7 +1,7 @@
 ---
 name: slack-mention-watch
 description: Use when the user asks about Slack pings, mentions or what they missed, wants @mention alerts or a triaged digest while away, or asks to start/stop/open the mention dashboard (local UI server); can opt-in auto-react (:eyes: to questions, :raised_hands: to thanks) and opt-in start a background read-only review agent for PRs it is asked to review.
-version: 2.17.1
+version: 2.18.0
 author: LaansDole
 license: MIT
 metadata:
@@ -576,7 +576,7 @@ A catch-up digest may carry up to 40000 characters of context instead of the usu
 
 `scripts/dashboard.py` serves one local page with everything in one place: the mentions the bot
 was given, every reply the cron agent produced, each run of the job, the review session table,
-Pause / Resume buttons for the job, and a "dealt with" checkbox and a follow-up panel (Ask, or
+Pause / Resume buttons for the job, and a "Follow up" button, a "Done" checkbox and a follow-up panel (Ask, or
 Send to agent) on every notification and every bot reply, with all follow-ups listed on their
 own tab. Python stdlib only, no external assets.
 
@@ -598,9 +598,9 @@ or `slack_mention_watch_cron.py`, or a name starting with `slack-mention`. `--jo
 
 | Tab | Source | Shows |
 | --- | --- | --- |
-| Notifications | cron sessions in `~/.hermes/state.db` | Mentions the bot received in the last 24 h / 3 d / 7 d / 2 weeks, deduped by permalink, with their `Reacted:` and `review:` lines, a "dealt with" checkbox and a "Follow up" panel per row. Each row has the sender's initials avatar, a coloured source pill (`#channel`, `DM`, `Group DM`, and `Jira KEY` / `Linear KEY` / `PR repo#N` when the text names one) and an "Asks you" chip. A direct-message conversation has a "Direct message" chip and its count of unanswered messages; an item of the newest catch-up has a "While away" chip. Slack links, `code` and code fences are rendered; text longer than four lines is cut with a "Show more" button. "Fetch live from Slack" runs `watch_mentions.py --recent <hours>` on click only (never on load or refresh) and shows its output. Filters: search, "Asks you only", "Hide done"; while a catch-up is recorded the time scope has a fifth segment, "Away": the items of the newest catch-up. |
-| Bot replies | same sessions | Each run that woke the model: date, model, the reply sent to Slack (or a Silent chip) and the mentions that run was given ("2 mentions: Bob, Eve"). A run whose input had an `AWAY:` line has a "Catch-up" chip and its window. Each run has its own "dealt with" checkbox and "Follow up" panel, and so has every mention inside it. Search; "Show silent", "Hide done", "Has follow-up" filters. |
-| Follow-ups | the triage file, plus the sessions named in notifications and bot replies | Every Ask and every agent session, grouped into threads (one per session; a follow-up of a follow-up joins its thread), newest activity first; the count is the threads that are not done. Each thread: one "dealt with" checkbox for all its turns, an ASK / AGENT / MIXED / AUTO chip, a status chip, a link back to the root source, the resume command once, then the turns oldest first: your text, status, and the answer or final report. The Slack context that went along shows once per thread when every turn had the same, else per turn. A thread is in the time scope when any turn (for an auto thread, its session's last run) is. "Hide done", "Running only", "Agent only" filters. |
+| Notifications | cron sessions in `~/.hermes/state.db` | Mentions the bot received in the last 24 h / 3 d / 7 d / 2 weeks, deduped by permalink, with their `Reacted:` and `review:` lines, a "Follow up" button at the start of the row (it opens the follow-up panel) and a "Done" checkbox at the end of its time line. Each row has the sender's initials avatar, a coloured source pill (`#channel`, `DM`, `Group DM`, and `Jira KEY` / `Linear KEY` / `PR repo#N` when the text names one) and an "Asks you" chip. A direct-message conversation has a "Direct message" chip and its count of unanswered messages; a block with any other `Kind: <what>` line (e.g. `Kind: Jira review on your ticket`, written by a digest add-on) gets a rose chip with that text minus a leading `Jira` / `Linear` / `Slack`, and counts as "Asks you" when it says `review`; an item of the newest catch-up has a "While away" chip. Slack links, `code` and code fences are rendered; text longer than four lines is cut with a "Show more" button. "Fetch live from Slack" runs `watch_mentions.py --recent <hours>` on click only (never on load or refresh) and shows its output. Filters: search, "Asks you only", "Hide done"; while a catch-up is recorded the time scope has a fifth segment, "Away": the items of the newest catch-up. |
+| Bot replies | same sessions | Each run that woke the model: date, model, the reply sent to Slack (or a Silent chip) and the mentions that run was given ("2 mentions: Bob, Eve"). A run whose input had an `AWAY:` line has a "Catch-up" chip and its window. Each run has its own "Follow up" button (left of its head line) and "Done" checkbox (right), and so has every mention inside it. Search; "Show silent", "Hide done", "Has follow-up" filters. |
+| Follow-ups | the triage file, plus the sessions named in notifications and bot replies | Every Ask and every agent session, grouped into threads (one per session; a follow-up of a follow-up joins its thread), newest activity first; the count is the threads that are not done. Each thread: a "Follow up" button, an ASK / AGENT / MIXED / AUTO chip, a status chip, one "Done" checkbox for all its turns, a link back to the root source, the resume command once, then the turns oldest first: your text, status, and the answer or final report. The Slack context that went along shows once per thread when every turn had the same, else per turn. A thread is in the time scope when any turn (for an auto thread, its session's last run) is. "Hide done", "Running only", "Agent only" filters. |
 | Activity | `~/.hermes/cron/executions.db` | Counts and a table: nothing new (gate suppressed the run), sent, error, missed. The run that made a catch-up tick is labelled "Catch-up" with its window. |
 | Reviews | `review_spawn.py --sessions` | The review session table. |
 
@@ -640,9 +640,9 @@ the dashboard log and to `GET /api/status` as `retention: {days, last_run, sessi
 followups_deleted, error}`; the status bar says "Keeps 14 days" and its tooltip names the last
 run.
 
-Colour carries meaning, always with a word: ochre = needs you (Asks you, Paused), green =
-running / answered / sent, rust = error / failed, violet = follow-ups and agents, teal = Ask and
-DMs, blue = channels and links. The dot before a running state pulses (not under
+Colour carries meaning, always with a word: amber = needs you (Asks you, Paused), green =
+running / answered / sent, red = error / failed, rose = follow-ups and agents, cyan = Ask and
+DMs, indigo = channels and links. The dot before a running state pulses (not under
 `prefers-reduced-motion`). `DESIGN.md` has the tokens and their contrast.
 
 Controls, per watched job:
@@ -664,20 +664,25 @@ Cancel and a new Pause until).
 Triage, per notification (Notifications tab, and the same rows inside a run on Bot replies) and
 per bot reply:
 
-- **Checkbox** ("Dealt with: <sender>, <time>") -> marks the notification done. Done rows move
+- **Done checkbox** ("Done: <sender>, <time>", at the end of the row's time line: "14:19 · Open ·
+  [ ] Done"; the word is its label) -> marks the notification done. Done rows move
   into a folded "Done (n)" group at the end. A row that stands for the same message sent twice
   marks every copy. A notification ticked on one tab shows ticked on the other.
-- **Bot reply checkbox** ("Dealt with: bot reply, <time>", in the run's head line) -> marks that
+- **Bot reply checkbox** ("Done: bot reply, <time>", at the right end of the run's head line) -> marks that
   run done; silent runs can be marked too. Done runs stay in place in dimmer text; **Hide done**
   (next to "Show silent runs") leaves them out.
 - **Done sync**: ticking a notification or a bot reply also ticks every follow-up under it
   (chained ones too); ticking the last open follow-up of a source ticks the source. Unticking
   never spreads: it changes only the row you untick.
-- **Follow up** opens a panel under the row: a text field ("Your follow-up"), the checkbox
+- **Follow up** (the outlined button at the start of the row; rose while the row has an open
+  follow-up) opens a panel under the row: a text field ("Your follow-up", prefilled with the
+  default instruction "Look into the ticket and find its PRs for more context.", which you can
+  edit or clear), the checkbox
   **Include Slack thread and images** (on by default) and two buttons. **Ask** (needs text) gets
   an answer from a small model in about a minute, shown on the Follow-ups tab. **Send to agent**
-  runs the follow-up hook once with the Slack block and your text (empty text = a default
-  instruction) and starts a background agent session you can resume. The panel lists the last 3
+  runs the follow-up hook once with the Slack block and your text (empty text = the hook's
+  default instruction: look into the ticket and find its PRs, read only, then report what is
+  being asked) and starts a background agent session you can resume. The panel lists the last 3
   follow-ups of that row, each with its status and an "Open in Follow-ups" link. Rows with an
   open follow-up are listed first under "Follow up".
 - Order of groups: Follow up, Asks you, Everything else, the "(no comment)" fold, Done (n).
