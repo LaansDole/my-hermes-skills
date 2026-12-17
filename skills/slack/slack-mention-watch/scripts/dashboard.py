@@ -366,19 +366,25 @@ def slack_key(link):
     return m and f"{m[1]}:{int(m[2]) // 10 ** 6}.{int(m[2]) % 10 ** 6:06d}"
 
 
+AWAY_SHOWN = 24 * 3600  # seconds after its window ended that the header still names a catch-up
+
+
 def away_status(ids=None):
     """The newest catch-up for /api/status, None when there is none. `notifications`: what the
-    dashboard has of it (see mentions(away=True)); `open`: those not dealt with."""
+    dashboard has of it (see mentions(away=True)); `open`: those not done. `retired`: the header
+    no longer names it, because every notification of it is done or its window ended more than
+    AWAY_SHOWN seconds ago (the "Away" scope and the "While away" chips stay)."""
     recs = catchups()
     if not recs:
         return None
     rec, key = recs[-1], away_key(recs[-1])
     items = mentions(None, ids=ids, away=True)["items"]
+    open_ = sum(1 for m in items if not (m["triage"] or {}).get("done"))
     return {**window(rec), "key": key,
             **{k: rec[k] if isinstance(rec.get(k), int) else 0 for k in ("mentions", "dms")},
-            "notifications": len(items),
-            "open": sum(1 for m in items if not (m["triage"] or {}).get("done")),
-            "dismissed": bool(load_triage().get(key, {}).get("done"))}
+            "notifications": len(items), "open": open_,
+            "dismissed": bool(load_triage().get(key, {}).get("done")),
+            "retired": bool(items and not open_) or time.time() - rec["to"] > AWAY_SHOWN}
 
 
 def _runs(job_id, ids, since=0):
@@ -428,12 +434,16 @@ def _runs(job_id, ids, since=0):
 
 
 def replies(job_id=None, q="", limit=50, offset=0, ids=None, hours=None):
+    """One page of the runs in the scope. `total`: the runs that match `q`; `open`: the tab badge,
+    the runs of the scope that said something and are not done, whatever the search."""
     runs = _runs(job_id, ids, time.time() - float(hours) * 3600 if hours else 0)
+    store = load_triage()
+    open_ = sum(1 for r in runs if not r["silent"]
+                and not (store.get("run:" + r["session_id"]) or {}).get("done"))
     q = (q or "").strip().lower()
     if q:
         runs = [r for r in runs
                 if q in "\n".join([r["reply"], *(m["text"] for m in r["mentions"])]).lower()]
-    store = load_triage()
     items = runs[offset:offset + limit]
     for r in items:  # a run is keyed "run:<session id>"; its mentions as on Notifications
         r["key"] = "run:" + r["session_id"]
@@ -441,7 +451,7 @@ def replies(job_id=None, q="", limit=50, offset=0, ids=None, hours=None):
         for m in r["mentions"]:
             m["key"] = mention_key(m)
             m["triage"] = store.get(m["key"])
-    return {"items": items, "total": len(runs)}
+    return {"items": items, "total": len(runs), "open": open_}
 
 
 def _when(at):
@@ -1217,11 +1227,15 @@ def classify(status_, outcome):
     return status_
 
 
-def activity(job_id=None, limit=200, ids=None):
+def activity(job_id=None, limit=200, ids=None, hours=None):
+    """The newest `limit` runs and the counts by outcome. `total`: every run on record (the tally
+    names it: "200 of 987"); `errors`: the tab badge, the runs that ended in an error in the last
+    `hours` (None: ever)."""
     job_ids = [j["id"] for j in _pick(job_id, ids)]
     where = f"job_id IN ({','.join('?' * len(job_ids))})"
     counts = {"nothing_new": 0, "sent": 0, "error": 0, "missed": 0}
-    items, recs = [], catchups()
+    items, recs, total, errors = [], catchups(), 0, 0
+    since = time.time() - float(hours) * 3600 if hours else 0
 
     def away(claimed, finished):
         """The window of the catch-up whose tick started inside this run, else None.
@@ -1239,8 +1253,15 @@ def activity(job_id=None, limit=200, ids=None):
                     f"SELECT status, delivery_outcome, COUNT(*) FROM executions WHERE {where}"
                     " GROUP BY status, delivery_outcome", job_ids):
                 kind = classify(st, outcome)
+                total += n
                 if kind in counts:
                     counts[kind] += n
+            for (claimed,) in c.execute(f"SELECT claimed_at FROM executions WHERE {where}"
+                                        " AND status IN ('failed', 'unknown')", job_ids):
+                try:
+                    errors += datetime.fromisoformat(claimed).timestamp() >= since
+                except (TypeError, ValueError):  # undated: counted only without a scope
+                    errors += not since
             items = [{"id": i, "status": st, "claimed_at": claimed, "finished_at": finished,
                       "outcome": classify(st, outcome), "error": error,
                       "away": away(claimed, finished) if recs else None}
@@ -1248,12 +1269,14 @@ def activity(job_id=None, limit=200, ids=None):
                          "SELECT id, status, claimed_at, finished_at, error, delivery_outcome"
                          f" FROM executions WHERE {where} ORDER BY claimed_at DESC LIMIT ?",
                          [*job_ids, limit])]
-    return {"items": items, "counts": counts}
+    return {"items": items, "counts": counts, "total": total, "errors": errors}
 
 
 # --- review sessions and live fetch (sibling scripts, as subprocesses) -------------------------
 
 def reviews():
+    """The review session table as rows. `running`: the tab badge; `setup`: nothing recorded yet,
+    the page says how to switch the review agent on."""
     try:
         r = subprocess.run([sys.executable, str(HERE / "review_spawn.py"), "--sessions"],
                            capture_output=True, text=True, timeout=30)
@@ -1267,9 +1290,10 @@ def reviews():
     rows = [dict(zip(cols, re.split(r" {2,}", l.strip(), maxsplit=len(cols) - 1)))
             for l in lines[1:] if l.strip()]
     if not rows:
-        return {"rows": [], "note": "No review sessions recorded. The background review agent is"
-                                    " opt-in (SLACK_REVIEW_AGENT)."}
-    return {"rows": rows}
+        return {"rows": [], "running": 0, "setup": True,
+                "note": "No review sessions recorded. The background review agent is"
+                        " opt-in (SLACK_REVIEW_AGENT)."}
+    return {"rows": rows, "running": sum(r.get("STATUS") == "running" for r in rows)}
 
 
 def _hours(value, default=None):
@@ -1530,7 +1554,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, mentions(job, _hours(q.get("hours", [None])[0], 24), ids,
                                                 away=q.get("away", [""])[0] == "1"))
             if url.path == "/api/activity":
-                return self._send(200, activity(job, _int(q, "limit", 200, 1, 2000), ids))
+                hours = q.get("hours", [None])[0]
+                return self._send(200, activity(job, _int(q, "limit", 200, 1, 2000), ids,
+                                                None if hours is None else _hours(hours)))
             if url.path == "/api/reviews":
                 return self._send(200, reviews())
             if url.path == "/api/followups":
@@ -1686,7 +1712,7 @@ PAGE = r"""<!doctype html>
 @media (width <= 640px) { :root { --pad: 16px; } }
 * { box-sizing: border-box; }
 /* scroll-padding: a row scrolled to (keyboard focus, a jump) clears the sticky filter bar */
-html { scrollbar-color: var(--edge) var(--paper); scroll-padding-top: 128px; }
+html { scrollbar-color: var(--edge) var(--paper); scroll-padding: 128px 0 64px; }
 /* overflow-wrap is inherited: no long name, model or command can widen the page past the viewport */
 body { margin: 0; padding: 0 0 96px; background: var(--paper); color: var(--ink);
        font: 0.9375rem/1.55 var(--ui); caret-color: var(--accent); accent-color: var(--accent);
@@ -1750,7 +1776,8 @@ button { cursor: pointer; }
 button:hover:not(:disabled), button:active:not(:disabled) { background: var(--accent-t);
                                                             border-color: var(--accent); }
 input:hover { background: var(--wash); }
-button:disabled { opacity: 0.55; cursor: progress; }
+button:disabled { opacity: 0.55; cursor: not-allowed; }
+button[aria-busy=true] { cursor: progress; }
 button.primary { background: var(--fill); border-color: var(--fill); color: var(--on-fill);
                  font-weight: 600; }
 button.primary:hover:not(:disabled), button.primary:active:not(:disabled) {
@@ -1784,6 +1811,7 @@ label { display: inline-flex; align-items: center; gap: 8px; }
 @media (width <= 640px) {
   button, input[type=datetime-local], input[type=search] { min-height: 44px; }
   button.fu { min-height: 36px; }
+  .awayline button.link, .group button.link, #flash button.link { min-height: 36px; }
 }
 
 /* header band: one block per watched job */
@@ -1796,7 +1824,11 @@ h2 { font-size: 0.9375rem; font-weight: 600; overflow-wrap: anywhere; }
 h2 span { font-weight: 400; color: var(--ink-2); }
 .sentence { margin-top: 8px; font-size: 1.375rem; line-height: 1.3; font-weight: 600; }
 .meta { margin-top: 4px; color: var(--ink-2); overflow-wrap: anywhere; }
+.nw { white-space: nowrap; }  /* "(4h 52m)" never breaks */
 .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 10px; }
+/* the date and its "Pause until" button are one group: they wrap together */
+.grp { display: inline-flex; gap: 6px; min-width: 0; }
+.grp input { flex: 1 1 auto; min-width: 0; }
 /* the track is its own tone (>= 3:1 on the band); a 2x9px tick marks "now", so 0% and 100% read */
 .progress { height: 3px; margin: 22px calc(-1 * var(--pad)) 0; background: var(--track); }
 .progress i { position: relative; display: block; height: 100%; min-width: 2px; background: var(--ask);
@@ -1814,15 +1846,18 @@ h2 span { font-weight: 400; color: var(--ink-2); }
   .progress-l { grid-template-columns: auto auto; justify-content: space-between; }
   .progress-l span:nth-child(2) { grid-row: 2; grid-column: 1 / -1; }
 }
-#flash { padding: 0 var(--pad); font-weight: 600; }
-#flash:not(:empty) { padding-block: 12px; border-bottom: 1px solid var(--rule); }
-/* away banner: one flat line under the header while the newest catch-up is fresh (7 days) */
-.away { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 12px var(--pad);
-  background: var(--band); border-bottom: 1px solid var(--rule); }
-.away[hidden], .seg button[hidden] { display: none; }
-.away-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-left: auto; }
+/* the status line ("Marked done. Undo") sticks to the bottom of the window, so it shows wherever
+   the list is scrolled: a flat band under a rule, no shadow */
+#flash { position: sticky; bottom: 0; z-index: 3; padding: 0 var(--pad); background: var(--band);
+         font-weight: 600; }
+#flash:not(:empty) { padding-block: 12px; border-top: 1px solid var(--edge); }
+#flash button { margin-left: 8px; font-weight: 600; text-decoration: underline; }
+/* away line: one quiet sentence at the foot of the header band, until its items are done or a day
+   has passed */
+.awayline { padding: 10px var(--pad); border-top: 1px solid var(--rule); color: var(--ink-2); }
+.awayline .num { color: var(--ink); }
+.seg button[hidden] { display: none; }
 #waiting { border-bottom: 1px solid var(--rule); padding-bottom: 12px; }
-@media (width <= 640px) { .away-acts { margin-left: 0; } }
 
 .tabs { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
         gap: 0 24px; padding: 0 var(--pad); border-bottom: 1px solid var(--rule); }
@@ -1832,7 +1867,8 @@ h2 span { font-weight: 400; color: var(--ink-2); }
                    scrollbar-width: thin; }
   .tabs [role=tab] { flex: none; padding-inline: 10px; }  /* room for the inset focus ring */
 }
-[role=tab] { min-height: 44px; padding: 10px 0; background: none; border: 0; border-radius: 0;
+[role=tab] { position: relative;  /* holds its hidden "what the badge counts" text inside the strip */
+             min-height: 44px; padding: 10px 0; background: none; border: 0; border-radius: 0;
              color: var(--ink-2); transition: color 150ms ease-out, box-shadow 150ms ease-out; }
 [role=tab]:hover:not(:disabled), [role=tab]:active:not(:disabled) { background: none; color: var(--ink); }
 [role=tab][aria-selected=true] { color: var(--ink); font-weight: 600;
@@ -1902,42 +1938,65 @@ h2 span { font-weight: 400; color: var(--ink-2); }
 /* Divider hierarchy, strongest first: a group heading (edge rule, more space above than below),
    an item (rule plus 20px of air on both sides; runs and threads also start on a band), then the
    hairlines inside an item, which sit in tight spacing so the item reads as one unit.
-   notifications: fixed columns, one size. --fg is the text colour of a row or run: a done one
-   recedes to ink-2 as a whole (never struck through), a row inside a run sets its own. */
+   notifications: every row is a grid with the same tracks: the Follow up button (--lead), the
+   sender cell (avatar and name, the source pills under the name), the text taking all the rest,
+   then "time · Open · Done" flush right. --inset is where the text starts; the body of a bot
+   reply and of a follow-up thread starts there too, so the reading column has one x on every tab.
+   --fg is the text colour of a row or run: a done one recedes to ink-2 as a whole (never struck
+   through), a row inside a run sets its own. */
+:root { --lead: 88px; --sender: clamp(12rem, 18vw, 16rem); --gap: 24px;
+        --inset: calc(var(--lead) + var(--sender) + 2 * var(--gap)); }
 .row, .run { --fg: var(--ink); --dim: initial; --dim-t: initial; }
 .row.done, .run.done { --fg: var(--ink-2); --dim: var(--ink-2); --dim-t: var(--mute-t); }
-.row { display: grid; grid-template-columns: 88px 184px 240px minmax(0, 1fr) 264px; gap: 4px 24px;
-       padding: 20px var(--pad); border-bottom: 1px solid var(--rule);
+.row { display: grid; grid-template-columns: var(--lead) var(--sender) minmax(0, 1fr) auto;
+       gap: 4px var(--gap); padding: 20px var(--pad); border-bottom: 1px solid var(--rule);
        transition: background-color 150ms ease-out; }
-.row:hover, .row:focus-within { background: var(--wash); }
-.group { display: flex; align-items: baseline; gap: 8px; padding: 36px var(--pad) 8px;
-         border-bottom: 1px solid var(--edge); font-size: 0.9375rem; font-weight: 600; }
+.row:hover, .row:focus-within, .row:focus-visible { background: var(--wash); }
+.row:focus-visible { outline-offset: -2px; }  /* j / k put the focus on the row itself */
+.group { display: flex; align-items: baseline; gap: 16px; padding: 36px var(--pad) 8px;
+         border-bottom: 1px solid var(--edge); }
+.group h3 { display: flex; align-items: baseline; gap: 8px; font-size: 0.9375rem; font-weight: 600; }
+.group button.link { color: var(--ink-2); font-size: 0.8125rem; text-decoration: underline;
+                     text-underline-offset: 3px; }
+.group button.link:hover:not(:disabled) { color: var(--ink); }
 .fold { margin: 0; border-bottom: 1px solid var(--rule); }
 .fold > summary { display: block; padding: 12px var(--pad); }
 .fold[open] > summary { border-bottom: 1px solid var(--rule); }
 .fold .row:last-child { border-bottom: 0; }
-/* the "Done" checkbox and its word, at the end of the time line */
-.tick { gap: 6px; vertical-align: top; color: var(--ink-2); white-space: nowrap; cursor: pointer; }
-.who { display: flex; gap: 8px; font-weight: 600; color: var(--fg); overflow-wrap: anywhere; }
-.who > span:last-child { min-width: 0; }
-.src { display: flex; flex-wrap: wrap; align-content: start; align-items: start; gap: 4px 6px;
-       min-width: 0; }
+/* the "Done" checkbox and its word end the time line. The margin keeps it clear of "Open", which
+   leaves the page; label and box are a 24px target */
+.tick { gap: 6px; min-height: 24px; margin-left: 14px; color: var(--ink-2); white-space: nowrap;
+        cursor: pointer; }
+.who { display: flex; gap: 8px; min-width: 0; font-weight: 600; color: var(--fg); overflow-wrap: anywhere; }
+.who > :last-child { min-width: 0; }
+.whoc { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.src { display: flex; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
 .txt, .reply { font-family: var(--read); font-size: 1rem; line-height: 1.5; color: var(--fg);
                white-space: pre-wrap; overflow-wrap: anywhere; }
 .txt > *, .reply > * { margin: 0; }
 .txt > * + *, .reply > * + * { margin-top: 0.75em; }
 .txt a, .reply a, .from button.link { color: var(--dim, var(--accent)); text-decoration: underline; }
+/* line-height 1: inline code never makes its line taller than the text's own (the clamp counts lines) */
 .txt code, .reply code { padding: 0 3px; border-radius: 3px; background: var(--band);
-                         font: 0.9375rem var(--mono); }
+                         font: 0.9375rem/1 var(--mono); }
 .txt pre { margin-inline: 0; margin-bottom: 0; padding: 8px 12px; }
-/* long mention text: four lines, then "Show more" */
-.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+/* long mention text: four whole lines, then "Show more". While clamped, paragraphs lose their gap
+   and a code block is one summary line ("Code block, 12 lines"), so the cut always falls between
+   two lines of text. fit() adds .dots, the ellipsis, only when the cut is mid-sentence. */
+.clamp { max-height: 6em; max-height: calc(4 * 1lh); overflow: hidden; }
+.clamp.dots { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
+.clamp > * + * { margin-top: 0; }
+.codesum { color: var(--ink-2); font-family: var(--ui); }
+.clamp pre, .txt:not(.clamp) .codesum { display: none; }
 .flag { margin-bottom: 6px; line-height: 1; }
 /* a small line of mixed parts (time, chips, an avatar, a link, a pill) */
 .line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .extra { margin-top: 4px; color: var(--ink-2); font-size: 0.8125rem; overflow-wrap: anywhere; }
 /* time and actions on one line, flush right: "14:19 · Open · [ ] Done" */
-.at { text-align: right; color: var(--ink-2); }
+.at { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; align-self: start;
+      color: var(--ink-2); }
+.acts { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+.sep { white-space: pre; }
 .at .when, .at a { white-space: nowrap; }
 .panel { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule); }
 .panel .lab { display: block; margin-bottom: 6px; font-family: var(--ui); font-weight: 600; }
@@ -1946,21 +2005,25 @@ h2 span { font-weight: 400; color: var(--ink-2); }
 .runs { margin: 12px 0 0; padding: 0; list-style: none; font-size: 0.8125rem; }
 .runs li { padding: 8px 0; border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
 code.cmd { padding: 1px 4px; border-radius: 3px; background: var(--band); font: 0.8125rem var(--mono); }
+/* the keys of the Notifications tab, one quiet line under the list */
+kbd { padding: 0 5px; border: 1px solid var(--edge); border-radius: 3px; font: 0.75rem var(--mono); }
 /* where a follow-up's source link lands: outlined for a moment (static, so reduced motion keeps it) */
 .jump { outline: 2px solid var(--accent); outline-offset: -2px; }
-@media (width <= 1000px) { .row { grid-template-columns: 88px 130px 130px minmax(0, 1fr) 190px; } }
-@media (width <= 640px) {  /* stacked record: sender and time, source and actions, Follow up, the text */
-  .row { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; }
+@media (width <= 900px) {  /* stacked record: sender and time, Follow up and actions, then the text */
+  :root { --inset: 0px; }
+  .row { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; }
   .row .who { grid-area: 1 / 1; }
-  .row .src { grid-area: 2 / 1; align-self: center; }
-  .row > .fu { grid-area: 3 / 1; margin: 6px 0; }
-  .row .body { grid-area: 4 / 1 / auto / -1; }
   .at { display: contents; }
-  .at .when { grid-area: 1 / 2; }
+  .at .when { grid-area: 1 / 2; align-self: start; }
+  .row > .fu { grid-area: 2 / 1; align-self: center; }
   .acts { grid-area: 2 / 2; }
   .acts > .sep:first-child { display: none; }
-  .acts a { display: inline-block; padding-block: 8px; }
+  .row .body { grid-area: 3 / 1 / auto / -1; }
+}
+@media (width <= 640px) {  /* touch: Open, Follow up and Done are 36px targets */
+  .acts a { display: inline-flex; align-items: center; min-height: 36px; padding-inline: 4px; }
   .tick { min-height: 36px; }
+  .keys { display: none; }
 }
 
 /* bot replies and follow-up threads: pages, not cards. The head line sits on a full-width band,
@@ -1971,8 +2034,16 @@ code.cmd { padding: 1px 4px; border-radius: 3px; background: var(--band); font: 
             border-top: 1px solid var(--rule); }
 .run-head .fu { align-self: center; }
 .run-head .tick { margin-left: auto; align-self: center; }
+/* under the head line everything starts where a notification's text starts; the mentions of a
+   run are rows with their own sender cell, so only their summary is inset */
+.run > :not(.run-head, details), .run > details > summary { margin-left: var(--inset); }
 .reply { margin-top: 8px; }
 .reply ul, .reply ol { padding-left: 1.4em; white-space: normal; }
+/* a digest section name ("Action plan", "Review"): a small sans label over its section */
+.reply .sec { margin-top: 1.1em; font: 600 0.8125rem/1.5 var(--ui); }
+.reply .sec:first-child { margin-top: 0; }
+.reply .sec + * { margin-top: 2px; }
+.reply .extra, .reply button.link { font-family: var(--ui); font-size: 0.8125rem; }
 .run > .panel { margin-top: 16px; }
 /* follow-up turns read as a conversation: the question in the UI sans, the answer in the serif;
    a hairline between turns with more space above it than below */
@@ -2026,11 +2097,10 @@ tbody tr:hover { background: var(--wash); }
 </head>
 <body>
 <h1 class="vh">Slack mention watch</h1>
-<header id="jobs" aria-label="Bot status">
-  <div class="skel" role="status"><span class="vh">Loading bot status…</span><i></i><i></i><i></i></div>
+<header aria-label="Bot status">
+  <div id="jobs"><div class="skel" role="status"><span class="vh">Loading bot status…</span><i></i><i></i><i></i></div></div>
+  <p id="away" class="awayline small" hidden></p>
 </header>
-<aside id="away" class="away" aria-label="While you were away" hidden></aside>
-<p id="flash" role="status" aria-live="polite"></p>
 <section id="waiting" aria-labelledby="waiting-head" hidden>
   <p class="note"><span id="waiting-head"></span><button type="button" id="waiting-close">Close</button></p>
   <pre id="waiting-out" aria-live="polite"></pre>
@@ -2038,11 +2108,11 @@ tbody tr:hover { background: var(--wash); }
 
 <div class="tabs">
   <div role="tablist" aria-label="Views">
-    <button role="tab" id="tab-notifications" aria-controls="panel-notifications">Notifications <span class="count num" id="count-notifications"></span></button>
-    <button role="tab" id="tab-replies" aria-controls="panel-replies">Bot replies <span class="count num" id="count-replies"></span></button>
-    <button role="tab" id="tab-followups" aria-controls="panel-followups">Follow-ups <span class="count num" id="count-followups"></span></button>
-    <button role="tab" id="tab-activity" aria-controls="panel-activity">Activity <span class="count num" id="count-activity"></span></button>
-    <button role="tab" id="tab-reviews" aria-controls="panel-reviews">Reviews <span class="count num" id="count-reviews"></span></button>
+    <button role="tab" id="tab-notifications" aria-controls="panel-notifications">Notifications <span class="count num" id="count-notifications" aria-hidden="true"></span><span class="vh" id="said-notifications"></span></button>
+    <button role="tab" id="tab-replies" aria-controls="panel-replies">Bot replies <span class="count num" id="count-replies" aria-hidden="true"></span><span class="vh" id="said-replies"></span></button>
+    <button role="tab" id="tab-followups" aria-controls="panel-followups">Follow-ups <span class="count num" id="count-followups" aria-hidden="true"></span><span class="vh" id="said-followups"></span></button>
+    <button role="tab" id="tab-activity" aria-controls="panel-activity">Activity <span class="count num" id="count-activity" aria-hidden="true"></span><span class="vh" id="said-activity"></span></button>
+    <button role="tab" id="tab-reviews" aria-controls="panel-reviews">Reviews <span class="count num" id="count-reviews" aria-hidden="true"></span><span class="vh" id="said-reviews"></span></button>
   </div>
   <span class="quiet small num" id="updated" aria-live="off">Loading…</span>
 </div>
@@ -2051,6 +2121,7 @@ tbody tr:hover { background: var(--wash); }
   <div class="filters" id="filters-notifications" role="group" aria-label="Filters"></div>
   <pre id="live-out" hidden></pre>
   <div id="mentions"><div class="skel" role="status"><span class="vh">Loading mentions…</span><i></i><i></i><i></i></div></div>
+  <p class="note small keys">Keys: <kbd>j</kbd> <kbd>k</kbd> move between rows, <kbd>x</kbd> marks the row done, <kbd>f</kbd> opens Follow up, <kbd>/</kbd> searches.</p>
 </section>
 
 <section role="tabpanel" id="panel-replies" aria-labelledby="tab-replies" tabindex="0" hidden>
@@ -2072,6 +2143,7 @@ tbody tr:hover { background: var(--wash); }
 <section role="tabpanel" id="panel-reviews" aria-labelledby="tab-reviews" tabindex="0" hidden>
   <div id="reviews"><div class="skel" role="status"><span class="vh">Loading review sessions…</span><i></i><i></i><i></i></div></div>
 </section>
+<p id="flash" role="status" aria-live="polite"></p>
 
 <script nonce="__NONCE__">
 'use strict';
@@ -2085,9 +2157,7 @@ const DAY = new Intl.DateTimeFormat('en-GB', {weekday: 'short', day: 'numeric', 
 const HM = new Intl.DateTimeFormat('en-GB', {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
 const openRuns = new Set();
 const shown = {};
-let tab = 'notifications', replyLimit = 50;
-// The filters of every tab (F) are kept across reloads in localStorage "smw-filters": see the
-// filter bar near the end of the script.
+let tab = 'notifications', replyLimit = 50, activityLimit = 200;
 const midnight = () => new Date().setHours(0, 0, 0, 0);  // the browser's local day
 // Triage state that must survive a repaint and the 30 s refresh: open follow-up panels and mention
 // texts shown in full (by DOM id: a mention shows on both tabs), textarea drafts, sources with the
@@ -2098,6 +2168,174 @@ const openPanels = new Set(), openTexts = new Set(), drafts = new Map(), noThrea
 let mentionItems = null, replyData = null, followData = null;
 let agent = {configured: false, label: ''}, asker = {configured: false, label: ''};
 let away = null;  // the newest catch-up of the watcher, from /api/status
+
+// --- pure: data in, data out, no DOM and no page state. tests/test_dashboard.py runs this block
+// in node, so everything down to "end pure" stays free of `document`.
+const plural = (k, word) => k + ' ' + word + (k === 1 ? '' : 's');
+// Exact repeats (same sender, source, text and minute) become one row; every permalink stays.
+function collapse(items) {
+  const groups = new Map();
+  for (const m of items) {
+    const k = JSON.stringify([m.sender, m.channel, m.text, m.at]);
+    if (groups.has(k)) groups.get(k).push(m); else groups.set(k, [m]);
+  }
+  return [...groups.values()];
+}
+const asksYou = g => g.some(x => /\?/.test(x.text || '') || !!x.review || /eyes/.test(x.reacted || '') || x.dm > 0
+  || /\breview\b/i.test(x.kind || ''));
+// A `Kind:` line other than a DM, as a chip: "Jira review on your ticket" -> "Review on your ticket".
+const kindLabel = k => { const s = String(k || '').replace(/^(jira|linear|slack)\s+/i, ''); return s && s[0].toUpperCase() + s.slice(1); };
+const BLANK = {done: false, done_at: null, followup: false};
+const tri = m => m.triage || BLANK;
+const isDone = g => g.every(x => tri(x).done);
+// The Notifications badge: the notifications that ask the owner something and are not done.
+const askCount = items => collapse(items).filter(g => !isDone(g) && asksYou(g)).reduce((a, g) => a + g.length, 0);
+// The source pills of a row as [tone, label]: where it came from (a Slack channel "#name", a DM or
+// a group DM), then what it refers to: GitHub pull requests ("PR repo#12") and ticket keys ("Jira
+// OPS-12"; "Linear ENG-12" when the sender or a linear.app link says so), at most three. One pill
+// per label: a source that is itself a ticket ("Jira OPS-12") and that key in the text are one.
+// ponytail: wording heuristics on the text; a real type needs the digest script to name it.
+const NOT_KEY = /^(UTF|SHA|ISO|RFC|CVE|GPT|COVID|HTTP|TLS|AES|RSA|MD|ES|UTC|GMT|WCAG|ISBN|PEP)-/;
+function pillLabels(m) {
+  const text = (m.text || '') + ' ' + (m.review || ''), ch = m.channel || '(no source)';
+  const out = new Map([[ch.toLowerCase(), [ch === 'DM' || ch === 'Group DM' ? 't-info' : 't-accent', ch]]]);
+  let refs = 0;
+  const add = (tone, label) => {
+    const k = label.toLowerCase();
+    if (out.has(k)) out.get(k)[0] = tone;  // the source names the same thing: one pill, in the reference's tone
+    else if (refs++ < 3) out.set(k, [tone, label]);
+  };
+  // bounded repeats: a long token without "/" must not make the scan quadratic
+  for (const x of text.matchAll(/github\.com\/[\w.-]{1,100}\/([\w.-]{1,100})\/pull\/(\d{1,9})|[\w.-]{1,100}\/([\w.-]{1,100})#(\d{1,9})/g)) {
+    add('t-mute', 'PR ' + (x[1] || x[3]) + '#' + (x[2] || x[4]));
+  }
+  const linear = /^linear\b/i.test(m.sender || '') || /linear\.app\//.test(text);
+  for (const x of text.matchAll(/\b[A-Z][A-Z0-9]{1,9}-\d+\b/g)) {
+    if (!NOT_KEY.test(x[0])) add(linear ? 't-follow' : 't-ok', (linear ? 'Linear ' : 'Jira ') + x[0]);
+  }
+  return [...out.values()];
+}
+// Follow-ups. Threads newest activity first, each a list of turns newest first. A thread is one
+// session; a follow-up without a session joins its parent follow-up's thread (so Ask chains group
+// too), or the auto thread it was asked on. An auto turn (the session as the watcher started it)
+// is the oldest turn of its thread.
+const parentOf = (f, byId) => String(f.source_key || '').startsWith('f:') ? byId.get(f.source_key.slice(2)) : null;
+function fuThreads(items) {
+  const byId = new Map(items.map(f => [f.id, f])), threads = new Map();
+  const tid = (f, depth) => {
+    if (f.session) return 's:' + f.session;
+    if (String(f.source_key || '').startsWith('s:')) return f.source_key;
+    const p = depth < 50 && parentOf(f, byId);  // the server only links to older ones; 50 guards a bad store
+    return p ? tid(p, depth + 1) : 'r:' + f.id;
+  };
+  for (const f of items) {
+    const t = tid(f, 0);
+    if (!threads.has(t)) threads.set(t, []);
+    threads.get(t).push(f);
+  }
+  for (const t of threads.values()) t.sort((a, b) => (a.mode === 'auto') - (b.mode === 'auto'));
+  return {byId, threads: [...threads.values()]};
+}
+const inSpan = (t, since) => t.some(x => Date.parse(x.at) >= since);  // a thread with a turn in the scope
+// The Follow-ups badge: the threads of the scope that are not done.
+const openThreads = (items, since) => fuThreads(items).threads.filter(t => !isDone(t) && inSpan(t, since)).length;
+// Time scopes, one for Notifications, Bot replies and Follow-ups (default 24h): hours back from
+// now. 2w is the whole retention window (SLACK_DASHBOARD_RETENTION_DAYS, 14 by default); the
+// server keeps nothing older.
+const HOURS = {'24h': 24, '3d': 72, '7d': 168, '2w': 336};
+const SPAN = {'24h': '24 hours', '3d': '3 days', '7d': '7 days', '2w': '2 weeks'};  // empty states, tooltips
+// A scope saved by an older version: today -> 24h, a length ("30d", "7 days", "720h") -> the
+// nearest scope, anything else ("all") -> 2w.
+function scopeOf(v) {
+  if (Object.hasOwn(HOURS, v)) return v;
+  if (v === 'today') return '24h';
+  const m = /^(\d+(?:\.\d+)?)\s*([hdw])/i.exec(String(v).trim());
+  if (!m) return '2w';
+  const h = m[1] * {h: 1, d: 24, w: 168}[m[2].toLowerCase()];
+  return Object.keys(HOURS).reduce((a, b) => Math.abs(HOURS[b] - h) < Math.abs(HOURS[a] - h) ? b : a);
+}
+const SCOPES = [['24h', '24h'], ['3d', '3d'], ['7d', '7d'], ['2w', '2w']];
+// The filter bars. scoped: the bar has the shared time scope; toggles: [key, label, tone];
+// apply(key): what a change of a search or a toggle has to redo.
+const BARS = {
+  notifications: {noun: 'mentions', search: 'Search sender, source or text', scoped: true,
+    toggles: [['asks', 'Asks you only', 't-ask'], ['hidedone', 'Hide done', 't-accent']],
+    apply: () => paintMentions()},
+  replies: {noun: 'runs', search: 'Search replies and mentions', scoped: true,
+    toggles: [['silent', 'Show silent', 't-accent'], ['hidedone', 'Hide done', 't-accent'],
+      ['hasfu', 'Has follow-up', 't-follow']],
+    apply: key => { if (key !== 'q') return paintReplies();
+      replyLimit = 50; loadReplies(true); }},  // a new search starts on its first page
+  followups: {noun: 'threads', scoped: true,
+    toggles: [['hidedone', 'Hide done', 't-accent'], ['running', 'Running only', 't-ok'],
+      ['agent', 'Agent only', 't-follow']],
+    apply: () => paintFollowups()},
+  activity: {noun: 'runs', toggles: [['erronly', 'Errors only', 't-err']], apply: () => loadActivity()},
+};
+const defaults = name => ({...(BARS[name].search ? {q: ''} : {}),
+  ...Object.fromEntries(BARS[name].toggles.map(t => [t[0], false]))});
+// v1 (2.13.1) had one window dropdown (hours in `win`) and one `today` switch shared by three
+// tabs: both are the time scope now (scopeOf maps them).
+function migrate(s) {
+  const today = s.today === true ? 'today' : undefined;
+  return {v: 2, tab: s.tab,
+    notifications: {scope: today || (s.win ? s.win + 'h' : undefined)},
+    replies: {scope: today, silent: s.silent, hidedone: s.hidedone, q: s.q},
+    followups: {scope: today, hidedone: s['hidedone-f']}, activity: {erronly: s.erronly}};
+}
+// What localStorage "smw-filters" holds -> {tab, scope, <tab>: {q, toggles}}: known keys only,
+// each with a value of its kind. v3 keeps one scope for the three list tabs. v2 (2.14 to 2.18)
+// kept one per tab: the scope of the tab that was open, the most recently used one, is kept.
+function restore(s) {
+  const out = {scope: '24h', ...Object.fromEntries(Object.keys(BARS).map(name => [name, defaults(name)]))};
+  if (!s || typeof s !== 'object' || ![1, 2, 3].includes(s.v)) return out;
+  if (s.v === 1) s = migrate(s);
+  const used = s.v === 3 ? s.scope : [s.tab, 'notifications', 'replies', 'followups']
+    .map(t => (Object.hasOwn(BARS, t) && s[t] || {}).scope).find(v => typeof v === 'string' && v !== 'away');
+  if (typeof used === 'string') out.scope = scopeOf(used);
+  if (typeof s.tab === 'string') out.tab = s.tab;
+  for (const name of Object.keys(BARS)) {
+    const got = s[name] || {};
+    for (const k of Object.keys(out[name])) if (typeof got[k] === typeof out[name][k]) out[name][k] = got[k];
+  }
+  return out;
+}
+// A bot reply by the digest's section names. A line that is only one of them ("ACTION PLAN",
+// "2. Review:", "**REPLY**") starts a section. parts: [{label, body}] in order, label null for
+// what stands before the first name; none: the labels of the sections that only say "None.".
+const SECTIONS = ['Action plan', 'Review', 'Reply', 'No action'];
+const SECTION = /^\s*(?:#{1,6}\s+)?(?:\d+[.)]\s*)?\**\s*(action plan|review|reply|no action)\s*\**\s*:?\s*\**\s*$/i;
+function sections(text) {
+  const all = [{label: null, lines: []}];
+  for (const line of String(text || '').split('\n')) {
+    const m = SECTION.exec(line);
+    if (m) all.push({label: SECTIONS.find(s => s.toLowerCase() === m[1].toLowerCase()), lines: []});
+    else all[all.length - 1].lines.push(line);
+  }
+  const parts = all.map(p => ({label: p.label, body: p.lines.join('\n').trim()})).filter(p => p.label || p.body);
+  const isNone = p => !!p.label && /^(?:[-*]\s*)?none\.?$/i.test(p.body);
+  return {parts: parts.filter(p => !isNone(p)), none: parts.filter(isNone).map(p => p.label)};
+}
+const noneLine = labels => labels.length ? labels.join(', ') + ': none' : '';  // "Review, Reply: none"
+// A clamped text gets an ellipsis only when the cut is mid-sentence. before: the text above the
+// cut; blockStart: the cut falls between two paragraphs.
+const midSentence = (before, blockStart) => !blockStart && !/[.!?\u2026:]["'\u201d\u2019)\]]*\s*$/.test(before);
+// Activity: the run status, only when the outcome chip does not already say it.
+const IMPLIED = {sent: 'completed', nothing_new: 'completed', error: 'failed', missed: 'missed'};
+const statusNote = i => !i.status || i.status === i.outcome || IMPLIED[i.outcome] === i.status ? '' : 'status ' + i.status;
+// The header names a catch-up until it is dismissed or retired (all done, or a day old).
+const awayShown = a => !!a && !a.dismissed && !a.retired;
+// --- end pure
+
+// The filters of every tab (F: search and toggles) and the one time scope of the three list tabs
+// (SCOPE) are kept across reloads in localStorage "smw-filters" and read here, before the first
+// fetch. awayView: Notifications shows the newest catch-up instead of the scope ("Away").
+let saved = restore(null);
+try {
+  saved = restore(JSON.parse(localStorage.getItem('smw-filters')));
+} catch (e) { /* no storage or not JSON: defaults */ }
+const F = Object.fromEntries(Object.keys(BARS).map(name => [name, saved[name]]));
+let SCOPE = saved.scope, awayView = false;
 
 function el(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -2135,26 +2373,6 @@ function avatar(name) {
   const initials = words.length ? first(words[0]) + (words.length > 1 ? first(words[words.length - 1]) : '') : '?';
   return el('span', {class: 'av ' + TONES[h % TONES.length], 'aria-hidden': 'true'}, initials.toUpperCase());
 }
-// Where a mention came from: a Slack channel ("#name"), a DM or a group DM.
-const chanPill = ch => ch === 'DM' || ch === 'Group DM' ? pill('t-info', ch)
-  : pill('t-accent', ch || '(no source)');
-// What a mention refers to: GitHub pull requests ("PR repo#12") and ticket keys ("Jira OPS-12";
-// "Linear ENG-12" when the sender or a linear.app link says so), at most three.
-// ponytail: wording heuristics on the text; a real type needs the digest script to name it.
-const NOT_KEY = /^(UTF|SHA|ISO|RFC|CVE|GPT|COVID|HTTP|TLS|AES|RSA|MD|ES|UTC|GMT|WCAG|ISBN|PEP)-/;
-function refPills(m) {
-  const text = (m.text || '') + ' ' + (m.review || ''), out = new Map();
-  const add = (tone, label) => { if (out.size < 3 && !out.has(label)) out.set(label, pill(tone, label)); };
-  // bounded repeats: a long token without "/" must not make the scan quadratic
-  for (const x of text.matchAll(/github\.com\/[\w.-]{1,100}\/([\w.-]{1,100})\/pull\/(\d{1,9})|[\w.-]{1,100}\/([\w.-]{1,100})#(\d{1,9})/g)) {
-    add('t-mute', 'PR ' + (x[1] || x[3]) + '#' + (x[2] || x[4]));
-  }
-  const linear = /^linear\b/i.test(m.sender || '') || /linear\.app\//.test(text);
-  for (const x of text.matchAll(/\b[A-Z][A-Z0-9]{1,9}-\d+\b/g)) {
-    if (!NOT_KEY.test(x[0])) add(linear ? 't-follow' : 't-ok', (linear ? 'Linear ' : 'Jira ') + x[0]);
-  }
-  return [...out.values()];
-}
 // "Wed 25 Nov, 08:00" (the year only when it is not this year)
 function when(v, timeOnlyToday) {
   if (!v) return '-';
@@ -2174,7 +2392,7 @@ function stamp(v) {
     days === 0 ? HM.format(d) : days === 1 ? 'Yesterday ' + HM.format(d) : when(d));
 }
 const sep = () => el('span', {class: 'sep', 'aria-hidden': 'true'}, ' \u00b7 ');
-const plural = (k, word) => k + ' ' + word + (k === 1 ? '' : 's');
+const chanPill = ch => pill(ch === 'DM' || ch === 'Group DM' ? 't-info' : 't-accent', ch || '(no source)');
 async function api(path, opts) {
   const r = await fetch(path, opts);
   const data = await r.json().catch(() => ({}));
@@ -2183,9 +2401,20 @@ async function api(path, opts) {
 }
 const post = (path, body) => api(path, {method: 'POST', body: JSON.stringify(body || {}),
   headers: {'X-CSRF-Token': csrf, 'Content-Type': 'application/json'}});
-function flash(msg, bad) {
-  $('flash').textContent = msg || '';
-  $('flash').className = bad ? 'err' : '';
+// The status line, stuck to the bottom of the window. undo: what the "Undo" button behind the
+// message does. A plain message leaves after 10 s (not while it is hovered or holds the focus);
+// an error stays until the next message.
+let flashTimer;
+function flash(msg, bad, undo) {
+  const f = $('flash');
+  clearTimeout(flashTimer);
+  f.className = bad ? 'err' : '';
+  if (!msg) return f.replaceChildren();
+  const b = undo ? el('button', {type: 'button', class: 'link'}, 'Undo') : null;
+  if (b) b.addEventListener('click', () => { flash(''); undo(); });
+  f.replaceChildren(msg, b || '');
+  const leave = () => { if (f.matches(':hover, :focus-within')) flashTimer = setTimeout(leave, 3000); else flash(''); };
+  if (!bad) flashTimer = setTimeout(leave, 10000);
 }
 // Re-render a region only when its data changed, so a refresh never collapses or scrolls it.
 function paint(id, key, build) {
@@ -2194,12 +2423,44 @@ function paint(id, key, build) {
   $(id).replaceChildren(...[].concat(build()));
   fit();
 }
-// "Show more" shows only where the four-line clamp really cuts a text (a hidden tab or a closed
-// <details> has no height: its texts are measured when it opens).
-function fit() {
-  for (const t of document.querySelectorAll('.txt.clamp')) {
-    if (t.clientHeight) t.nextSibling.hidden = t.scrollHeight <= t.clientHeight + 1;
+// The text above the cut of a clamped box and whether the cut falls between two blocks, measured
+// on the rendered lines; null when the box cannot be measured.
+function cutOf(box) {
+  const limit = box.getBoundingClientRect().bottom + 1, r = document.createRange();
+  const w = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+  let seen = '', block = null;
+  for (let n; (n = w.nextNode());) {
+    let top = n.parentNode;
+    while (top.parentNode !== box) top = top.parentNode;
+    const first = top !== block;
+    block = top;
+    r.selectNodeContents(n);
+    const rects = r.getClientRects();
+    if (!rects.length) continue;  // not rendered: the code block behind its summary line
+    if (rects[rects.length - 1].bottom <= limit) { seen += n.data; continue; }
+    let lo = 0, hi = n.data.length;  // the first character under the cut
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      r.setStart(n, mid);
+      r.setEnd(n, mid + 1);
+      if (r.getBoundingClientRect().bottom <= limit) lo = mid + 1; else hi = mid;
+    }
+    return {before: seen + n.data.slice(0, lo), blockStart: first && lo === 0};
   }
+  return null;
+}
+// "Show more" shows only where the four-line clamp really cuts a text, and the ellipsis only
+// where it cuts mid-sentence (a hidden tab or a closed <details> has no height: its texts are
+// measured when it opens). Three passes, so the page is laid out twice, not once per text.
+function fit() {
+  const boxes = [...document.querySelectorAll('.txt.clamp')].filter(t => t.clientHeight);
+  for (const t of boxes) t.classList.remove('dots');
+  const dots = boxes.map(t => {
+    const cut = t.scrollHeight > t.clientHeight + 1, c = cut && cutOf(t);
+    t.nextSibling.hidden = !cut;
+    return !!c && midSentence(c.before, c.blockStart);
+  });
+  boxes.forEach((t, i) => t.classList.toggle('dots', dots[i]));
 }
 function fail(id, what, e) {
   shown[id] = null;
@@ -2207,10 +2468,15 @@ function fail(id, what, e) {
     'Could not load ' + what + ': ' + e.message));
 }
 const empty = text => el('p', {class: 'note'}, text);
-// A tab's count pill; tone: the tint it takes when it has something to say (asks, open follow-ups).
-function count(name, n, tone) {
-  $('count-' + name).textContent = Number(n || 0).toLocaleString();
-  $('count-' + name).className = 'count num ' + (tone || '');
+// A tab's badge: what needs the owner on that tab, in the tab's tint; no number when it is zero.
+// said: what the number counts ("3 asks not done in the last 7 days"), as the tooltip and, for a
+// screen reader, as part of the tab's name.
+function count(name, n, tone, said) {
+  const c = $('count-' + name);
+  c.textContent = n ? Number(n).toLocaleString() : '';
+  c.className = 'count num ' + (tone || '');
+  c.title = n ? said : '';
+  $('said-' + name).textContent = n ? said : '';
 }
 
 // --- header band: state sentence, controls, pause-progress rule
@@ -2225,6 +2491,13 @@ function dur(ms) {  // "3d 1h", "5h 20m", "45m": the form of the watcher's AWAY 
   return d ? d + 'd ' + h + 'h' : h ? h + 'h ' + m % 60 + 'm' : m + 'm';
 }
 const win = a => when(a.from) + ' \u2192 ' + when(a.to) + ' (' + a.duration + ')';  // a catch-up window
+// The window of the header's away line: "Wed 03:45–08:37" on one day, else both dates.
+const WD = new Intl.DateTimeFormat('en-GB', {weekday: 'short'});
+function awaySpan(a) {
+  const from = new Date(a.from), to = new Date(a.to);
+  return from.toDateString() === to.toDateString() ? WD.format(from) + ' ' + HM.format(from) + '\u2013' + HM.format(to)
+    : when(from) + ' \u2013 ' + when(to);
+}
 function tick() {  // elapsed share between paused-at and the scheduled resume
   for (const p of document.querySelectorAll('.progress')) {
     const from = +p.dataset.from, to = +p.dataset.to, now = Date.now();
@@ -2248,8 +2521,9 @@ function jobRow(j) {
   const bar = paused && to > from;
   const since = paused && !isNaN(from);
   const meta = el('p', {class: 'meta num'},
-    since ? 'Paused since ' + when(j.paused_at) + ' (' : null,
-    since ? el('span', {'data-since': from}, dur(Date.now() - from)) : null, since ? ') \u00b7 ' : null,
+    since ? 'Paused since ' + when(j.paused_at) + ' ' : null,
+    since ? el('span', {class: 'nw'}, '(', el('span', {'data-since': from}, dur(Date.now() - from)), ')') : null,
+    since ? ' \u00b7 ' : null,
     j.last_run_at ? 'Last check ' + when(j.last_run_at) + (j.last_status ? ' \u00b7 ' + j.last_status : '')
       : 'No check yet');
   const btn = (label, action, getUntil, cls) => {
@@ -2260,13 +2534,14 @@ function jobRow(j) {
   const until = el('input', {type: 'datetime-local', 'aria-label': 'Pause ' + j.name + ' until'});
   const wait = since ? el('button', {type: 'button'}, 'What\u2019s waiting?') : null;  // asks Slack: click only
   if (wait) wait.addEventListener('click', () => fetchWaiting(j, wait));
+  // the date sits next to the button that reads it, as one group
   const actions = el('div', {class: 'actions'},
     paused ? btn('Resume now', 'resume', null, 'primary') : btn('Pause', 'pause', null, 'primary'),
-    until, btn('Pause until', 'pause_until', () => until.value),
-    resume ? btn('Cancel scheduled resume', 'cancel_resume') : null, wait);
+    wait, resume ? btn('Cancel scheduled resume', 'cancel_resume') : null,
+    el('span', {class: 'grp'}, until, btn('Pause until', 'pause_until', () => until.value)));
   const head = el('div', {class: 'head'},
     el('div', null,
-      el('h2', null, j.name, el('span', null, (j.schedule ? ' \u00b7 ' + j.schedule : '') + ' \u00b7 ' + j.id)),
+      el('h2', {title: 'Job id ' + j.id}, j.name, j.schedule ? el('span', null, ' \u00b7 ' + j.schedule) : null),
       sentence, meta,
       j.last_error ? el('p', {class: 'meta err'}, 'Last error: ' + j.last_error) : null),
     actions);
@@ -2307,29 +2582,27 @@ async function fetchWaiting(j, b) {  // read only: watch_mentions.py --since <pa
 }
 $('waiting-close').addEventListener('click', () => { $('waiting').hidden = true; });
 function paintAway(a) {
+  // the away line at the foot of the header band: "Away Wed 03:45–08:37 · 2 not done · Show · Dismiss"
   away = a || null;
-  if (!away && F.notifications.scope === 'away') setFilter('notifications', 'scope', '24h');
-  else syncBar('notifications');
-  const fresh = away && !away.dismissed && Date.now() - Date.parse(away.to) < 7 * 86400000;
-  $('away').hidden = !fresh;
-  if (!fresh) return;
+  if (!away && awayView) setScope(SCOPE); else syncBar('notifications');
+  const on = awayShown(away);  // the server retires it: all its items done, or 24 h after the window
+  $('away').hidden = !on;
+  if (!on) return;
   paint('away', JSON.stringify(away), () => {
     const n = away.notifications, found = away.mentions + away.dms;
-    const what = n ? plural(n, 'notification') + ', ' + (away.open ? away.open + ' not dealt with' : 'all dealt with')
-      : found ? found + ' found by the watcher, not reported by the bot yet' : 'nothing pinged you.';
-    const see = el('button', {type: 'button'}, 'Show what I missed');
-    see.addEventListener('click', () => {
-      F.notifications.scope = 'away'; saveFilters(); syncBar('notifications'); show('notifications', true, true);
-    });
-    const dis = el('button', {type: 'button', class: 'link'}, 'Dismiss');
+    const what = n ? (away.open ? away.open + ' not done' : 'all done')
+      : found ? found + ' found by the watcher, not reported by the bot yet' : 'nothing pinged you';
+    const see = n ? el('button', {type: 'button', class: 'link', 'aria-label': 'Show what reached you while away'}, 'Show') : null;
+    if (see) see.addEventListener('click', () => { setScope('away'); show('notifications', true); });
+    const dis = el('button', {type: 'button', class: 'link', 'aria-label': 'Dismiss the away line'}, 'Dismiss');
     dis.addEventListener('click', async () => {
       dis.disabled = true;
       try { await post('/api/triage', {key: away.key, done: true}); }
       catch (e) { flash('Could not dismiss: ' + e.message, true); }
       loadStatus(true);
     });
-    return [chip('t-ask', 'While you were away'), el('strong', {class: 'num'}, win(away)),
-      el('span', {class: 'quiet'}, what), el('span', {class: 'away-acts'}, n ? see : null, dis)];
+    return ['Away ', el('span', {class: 'num', title: win(away)}, awaySpan(away)), sep(), what,
+      see ? sep() : null, see, sep(), dis];
   });
 }
 async function loadStatus(force) {
@@ -2364,24 +2637,8 @@ function at(s) {
   const d = atDate(s);
   return d ? when(d) : String(s || '-');
 }
-// Exact repeats (same sender, source, text and minute) become one row; every permalink stays.
-function collapse(items) {
-  const groups = new Map();
-  for (const m of items) {
-    const k = JSON.stringify([m.sender, m.channel, m.text, m.at]);
-    if (groups.has(k)) groups.get(k).push(m); else groups.set(k, [m]);
-  }
-  return [...groups.values()];
-}
-const asksYou = g => g.some(x => /\?/.test(x.text || '') || !!x.review || /eyes/.test(x.reacted || '') || x.dm > 0
-  || /\breview\b/i.test(x.kind || ''));
-// A `Kind:` line other than a DM, as a chip: "Jira review on your ticket" -> "Review on your ticket".
-const kindLabel = k => { const s = String(k || '').replace(/^(jira|linear|slack)\s+/i, ''); return s && s[0].toUpperCase() + s.slice(1); };
 // --- triage: the "Done" checkbox and the follow-up panel
-const BLANK = {done: false, done_at: null, followup: false};
-const tri = m => m.triage || BLANK;
 const uid = k => uids.get(k) || uids.set(k, uids.size + 1).get(k);
-const isDone = g => g.every(x => tri(x).done);
 // The follow-ups of these sources, newest first (the order /api/followups gives). Auto threads are
 // not follow-ups of their sources: a row links to them with a session chip instead.
 const fusOf = keys => followData ? followData.items.filter(f => f.mode !== 'auto' && keys.includes(f.source_key)) : [];
@@ -2402,7 +2659,9 @@ function keepFocus(root, draw) {
     if (caret) $(focus).setSelectionRange(...caret);
   }
 }
-// Optimistic: the page changes at once; a failed save puts it back and says why.
+// Optimistic: the page changes at once; a failed save puts it back and says why. Ticking offers
+// "Undo" in the status line: it unticks every key the call flipped (the server ticks the
+// follow-ups of a source along with it), so it also works for a row that "Hide done" took away.
 async function saveTriage(keys, change, okMsg) {
   const old = new Map(holders(keys).map(x => [x, x.triage]));
   for (const x of old.keys()) x.triage = {...tri(x), ...change};
@@ -2413,7 +2672,8 @@ async function saveTriage(keys, change, okMsg) {
     for (const key of keys) flipped.push(...((await post('/api/triage', {key, ...change})).changed || []));
     if ('done' in change) for (const x of holders(flipped)) x.triage = {...tri(x), done: change.done};
     repaint();
-    flash(okMsg);
+    flash(okMsg, false, change.done
+      ? () => saveTriage([...new Set([...keys, ...flipped])], {done: false}, MARKED[0]) : null);
   } catch (e) {
     ok = false;
     for (const [x, t] of old) x.triage = t;
@@ -2441,7 +2701,9 @@ async function send(key, mode) {
   await loadFollowups(true);
   repaint();
 }
-function resumeLine(cmd) {
+// A resume command in mono on the band tint with its "Copy" button: on a follow-up thread, and
+// wherever a bot reply or a mention spells one.
+function cmdCopy(cmd) {
   const code = el('code', {class: 'cmd'}, cmd);
   const copy = el('button', {type: 'button', class: 'link', 'aria-label': 'Copy resume command'}, 'Copy');
   copy.addEventListener('click', async () => {
@@ -2453,8 +2715,9 @@ function resumeLine(cmd) {
       flash('Could not reach the clipboard. The command is selected: copy it with the keyboard.', true);
     }
   });
-  return el('p', {class: 'extra'}, code, ' ', copy);
+  return [code, ' ', copy];
 }
+const resumeLine = cmd => el('p', {class: 'extra'}, ...cmdCopy(cmd));
 const STATUS = {running: 't-ok', answered: 't-ok', started: 't-ok', failed: 't-err'};
 const statusOf = f => f.running ? 'running' : String(f.status || '');
 const statusWord = f => chip(STATUS[statusOf(f)] || 't-mute', statusOf(f), statusOf(f) === 'running');
@@ -2468,8 +2731,9 @@ async function jumpTo(key) {
   if (auto) {
     const t = followData && fuThreads(followData.items).threads.find(t => t.some(x => x.key === key));
     const off = t ? hiddenBy(t, F.followups) : [];
-    for (const k of off) F.followups[k] = defaults('followups')[k];
-    if (off.length) { saveFilters(); syncBar('followups'); paintFollowups(); }
+    for (const k of off) if (k !== 'scope') F.followups[k] = false;
+    if (off.includes('scope')) setScope('2w');  // the widest: the whole retention window
+    else if (off.length) { saveFilters(); syncBar('followups'); paintFollowups(); }
     history.replaceState(null, '', '#followups/' + key);  // the deep link of this thread
   }
   const turn = $(id), e = auto && turn ? turn.closest('.run') : turn;
@@ -2542,18 +2806,22 @@ function panel(id, keys) {
     return b;
   };
   const ask = btn('Ask', 'fq', 'outline', 'ask'), go = btn('Send to agent', 'fa', 'primary agent', 'agent');
+  // why Ask is off, in words: a dimmed button alone does not say it
+  const hint = el('p', {class: 'extra', id: 'fh-' + id}, 'Type a question to Ask.');
+  ask.setAttribute('aria-describedby', 'fh-' + id);
   const sync = () => {  // Ask needs a question; the agent has a default instruction for an empty one
     ask.disabled = sending || !asker.configured || !ta.value.trim();
     go.disabled = sending || !agent.configured;
+    hint.hidden = sending || !asker.configured || !!ta.value.trim();
   };
   ta.addEventListener('input', () => { drafts.set(key, ta.value); sync(); });
   sync();
   const recent = fusOf(keys).slice(0, 3);
   const name = !agent.label || agent.label.includes('.') ? 'coding-agent' : agent.label;  // not a script file name
-  return el('div', {class: 'panel', id: 'fp-' + id},
+  const root = el('div', {class: 'panel', id: 'fp-' + id},
     el('label', {class: 'lab', for: 'ta-' + id}, 'Your follow-up'), ta,
     el('label', {class: 'opt'}, thread, 'Include Slack thread and images'),
-    el('div', {class: 'btns'}, ask, go),
+    el('div', {class: 'btns'}, ask, go), hint,
     el('p', {class: 'extra'}, 'Ask answers here in about a minute. Send to agent starts a background ' + name
       + ' session you can resume.'),
     asker.configured ? null : el('p', {class: 'extra'},
@@ -2562,9 +2830,16 @@ function panel(id, keys) {
       'Send to agent is off: set SLACK_DASHBOARD_FOLLOWUP_CMD or SLACK_REVIEW_AGENT.'),
     recent.length ? el('ul', {class: 'runs', 'aria-label': 'Follow-ups on this, newest first'},
       ...recent.map(recentItem)) : null);
+  root.addEventListener('keydown', e => {  // Escape closes the panel (the draft is kept) and goes back to its button
+    if (e.key !== 'Escape') return;
+    e.stopPropagation();
+    openPanels.delete(id);
+    repaint();
+    $('fu-' + id).focus();
+  });
+  return root;
 }
-const MARKED = ['No longer marked as dealt with.', 'Marked as dealt with.'];
-const MOVED = ['Moved back out of Done.', 'Marked as dealt with: moved to Done.'];
+const MARKED = ['Marked not done.', 'Marked done.'];
 // The triage controls of one row. items: what the row stands for (a collapsed mention group, one
 // bot reply or a thread of follow-ups); id: unique per place on the page; okMsg: [unticked, ticked];
 // target: the keys the follow-up panel is about (default: the row's own).
@@ -2583,12 +2858,16 @@ function controls(id, items, label, okMsg, target) {
   // more: "Follow up", first in the row; tick: the checkbox and the word "Done", last on the time line
   return {tick: el('label', {class: 'tick'}, cb, 'Done'), more, panel: open ? panel(id, target || keys) : null};
 }
-// Slack message text as DOM nodes: ``` fences become mono blocks on the band tint, blank lines
-// (any number) one paragraph break; links and `code` come from inline().
+// Slack message text as DOM nodes: blank lines (any number) are one paragraph break; a ``` fence
+// is a mono block on the band tint, preceded by its one-line summary ("Code block, 12 lines"),
+// which stands in for the block while the text is clamped; links and `code` come from inline().
 function slack(text) {
-  return String(text).split('```').flatMap((part, i) => i % 2
-    ? (part.trim() ? [el('pre', null, part.replace(/^\s*\n|\s+$/g, ''))] : [])
-    : part.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean).map(p => el('p', null, ...inline(p))));
+  return String(text).split('```').flatMap((part, i) => {
+    if (!(i % 2)) return part.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean).map(p => el('p', null, ...inline(p)));
+    const code = part.replace(/^\s*\n|\s+$/g, '');
+    return code.trim() ? [el('p', {class: 'codesum'}, 'Code block, ' + plural(code.split('\n').length, 'line')),
+      el('pre', null, code)] : [];
+  });
 }
 // A mention's text, clamped to four lines until "Show more"; fit() hides the button on short texts.
 function mentionText(id, text) {
@@ -2613,11 +2892,13 @@ function mentionRow(g, scope, plain) {
   const reacted = (g.find(x => x.reacted) || m).reacted, review = (g.find(x => x.review) || m).review;
   const links = g.filter(x => typeof x.permalink === 'string' && x.permalink.startsWith('https://'));
   const sessions = [...new Map(g.flatMap(x => x.sessions || []).map(s => [s.id, s])).values()];
-  const c = controls(id, g, label, scope === 'n' ? MOVED : MARKED);
-  return el('article', {class: 'row' + (isDone(g) ? ' done' : ''), id: 'm-' + (scope === 'n' ? '' : scope) + uid(m.key)},
+  const c = controls(id, g, label, MARKED);
+  // tabindex -1: j / k (and a jump from a follow-up) put the focus on the row
+  return el('article', {class: 'row' + (isDone(g) ? ' done' : ''), id: 'm-' + (scope === 'n' ? '' : scope) + uid(m.key),
+    tabindex: '-1'},
     c.more,
-    el('span', {class: 'who'}, avatar(m.sender), el('span', null, m.sender)),
-    el('span', {class: 'src'}, chanPill(m.channel), ...refPills({...m, review})),
+    el('div', {class: 'who'}, avatar(m.sender), el('div', {class: 'whoc'}, el('span', null, m.sender),
+      el('span', {class: 'src'}, ...pillLabels({...m, review}).map(([tone, text]) => pill(tone, text))))),
     el('div', {class: 'body'},
       asksYou(g) && !plain || m.dm || m.kind || g.some(x => x.away) ? el('p', {class: 'flag line'},
         asksYou(g) && !plain ? chip('t-ask', 'Asks you') : null, m.dm ? chip('t-info', 'Direct message') : null,
@@ -2640,8 +2921,18 @@ function mentionRow(g, scope, plain) {
 // rest; bare "(no comment)" pings fold into one quiet line, dealt-with rows into "Done (n)".
 function mentionGroups(items) {
   const sum = gs => gs.reduce((a, g) => a + g.length, 0);
-  const head = (text, gs, tone) => el('h3', {class: 'group'}, text,
-    el('span', {class: 'count num ' + (gs.length && tone || '')}, String(sum(gs))));
+  // a heading: its count and, when it has rows, a quiet "Mark all done" (undone from the status line)
+  const head = (text, gs, tone) => {
+    const n = sum(gs), all = n ? el('button', {type: 'button', class: 'link',
+      'aria-label': 'Mark all done: ' + text + ', ' + n}, 'Mark all done') : null;
+    if (all) all.addEventListener('click', () => {
+      saveTriage(gs.flat().map(x => x.key), {done: true}, 'Marked ' + n + ' done.');
+      const rows = rowsOf();  // the button went with its rows: the focus goes to the first row left
+      if (rows.length) rows[0].focus({preventScroll: true});
+    });
+    return el('div', {class: 'group'},
+      el('h3', null, text, el('span', {class: 'count num ' + (tone || '')}, n ? String(n) : '')), all);
+  };
   const row = g => mentionRow(g, 'n');
   const fold = (name, text, gs) => {
     const d = el('details', {class: 'fold'}, el('summary', null, text), ...gs.map(row));
@@ -2667,12 +2958,12 @@ function mentionGroups(items) {
 }
 function paintMentions() {
   if (!mentionItems) return;
-  const f = F.notifications, q = f.q.trim().toLowerCase();
-  count('notifications', mentionItems.length, collapse(mentionItems).some(g => !isDone(g) && asksYou(g)) && 't-ask');
+  const f = F.notifications, q = f.q.trim().toLowerCase(), asks = askCount(mentionItems);
+  count('notifications', asks, 't-ask', plural(asks, 'ask') + ' not done ' + inScope('notifications'));
   const items = mentionItems.filter(m => (!q || [m.sender, m.channel, m.text].join('\n').toLowerCase().includes(q))
     && (!f.asks || asksYou([m])) && !(f.hidedone && tri(m).done));
   result('notifications', items.length, mentionItems.length);
-  keepFocus('mentions', () => paint('mentions', JSON.stringify([items, f, midnight(), agent, asker, followData, [...openPanels], [...busy]]),
+  keepFocus('mentions', () => paint('mentions', JSON.stringify([items, f, scopeFor('notifications'), midnight(), agent, asker, followData, [...openPanels], [...busy]]),
     () => items.length ? mentionGroups(items) : noMatch('notifications',
       'No mentions reached the bot ' + inScope('notifications') + '. "Fetch live from Slack" asks Slack directly.')));
 }
@@ -2680,10 +2971,9 @@ async function loadMentions(force) {
   // the timed refresh never rebuilds the list under a note being typed
   if (!force && document.activeElement && document.activeElement.matches('#mentions textarea')) return;
   try {
-    const scope = F.notifications.scope;
-    const d = await api(scope === 'away' ? '/api/mentions?away=1'
-      : '/api/mentions?hours=' + hoursOf(scope).toFixed(2));
-    if (scope !== F.notifications.scope) return;  // an answer for a scope that was left
+    const scope = scopeFor('notifications');
+    const d = await api(scope === 'away' ? '/api/mentions?away=1' : '/api/mentions?hours=' + HOURS[scope]);
+    if (scope !== scopeFor('notifications')) return;  // an answer for a scope that was left
     mentionItems = d.items;
     paintMentions();
   } catch (e) { fail('mentions', 'mentions', e); }
@@ -2693,7 +2983,7 @@ async function fetchLive() {
   b.disabled = true; b.setAttribute('aria-busy', 'true'); b.textContent = 'Fetching from Slack…';
   out.hidden = false; out.textContent = 'Asking Slack. This can take up to two minutes.';
   try {
-    const r = await post('/api/live?hours=' + Math.ceil(hoursOf(F.notifications.scope)));
+    const r = await post('/api/live?hours=' + Math.ceil(hoursOf()));
     out.textContent = (r.exit ? 'exit ' + r.exit + '\n' : '') + (r.output || '(no output)');
   } catch (e) {
     out.textContent = 'Live fetch failed: ' + e.message;
@@ -2707,14 +2997,20 @@ const looksFailed = s => /fail(ed|ure)|error|traceback|exception/i.test((s || ''
 // Light markdown for bot replies, built as DOM nodes (no innerHTML, so reply text can never become
 // markup): blank-line paragraphs, "- "/"* "/"1. " lists, `code`, **bold**, bare https:// links. A
 // leading "[CRON_FAILURE]"-style tag is dropped (looksFailed already flags it). Anything else is text.
+// A resume command an agent line or a reply spells: `cd <dir> && omp --resume <id>`, `claude --resume <id>`.
+const CMD = /(?:cd [^\s`]+ && )?(?:omp|claude) --resume [A-Za-z0-9_-]{8,}/;
+const isCmd = s => (CMD.exec(s) || [''])[0] === s;
+const INLINE = new RegExp(/<(https:\/\/[^|>\s]+)(?:\|([^>\n]*))?>|`([^`\n]+)`|\*\*([^*\n]+)\*\*|(https:\/\/[^\s<>()|]*[^\s<>()|.,;:!?'"])/.source
+  + '|(' + CMD.source + ')', 'g');
 function inline(s) {
   const out = [], link = (href, text) => el('a', {href, target: '_blank', rel: 'noopener noreferrer'}, text);
-  const re = /<(https:\/\/[^|>\s]+)(?:\|([^>\n]*))?>|`([^`\n]+)`|\*\*([^*\n]+)\*\*|(https:\/\/[^\s<>()|]*[^\s<>()|.,;:!?'"])/g;
   let i = 0, m;
-  while ((m = re.exec(s))) {
-    out.push(s.slice(i, m.index), m[1] ? link(m[1], m[2] || m[1]) : m[3] !== undefined ? el('code', null, m[3])
-      : m[4] !== undefined ? el('strong', null, m[4]) : link(m[5], m[5]));
-    i = re.lastIndex;
+  INLINE.lastIndex = 0;
+  while ((m = INLINE.exec(s))) {
+    out.push(s.slice(i, m.index), ...(m[1] ? [link(m[1], m[2] || m[1])]
+      : m[3] !== undefined ? (isCmd(m[3]) ? cmdCopy(m[3]) : [el('code', null, m[3])])
+      : m[4] !== undefined ? [el('strong', null, m[4])] : m[5] ? [link(m[5], m[5])] : cmdCopy(m[6])));
+    i = INLINE.lastIndex;
   }
   out.push(s.slice(i));
   return out;
@@ -2745,7 +3041,17 @@ function markdown(text) {
   }
   return blocks;
 }
-function runCard(r) {
+// A bot reply: the digest's section names as small sentence-case labels over their sections; the
+// sections that only say "None." as one quiet closing line.
+function replyBody(text) {
+  const s = sections(text), out = [];
+  for (const p of s.parts) out.push(p.label ? el('h4', {class: 'sec'}, p.label) : null, ...markdown(p.body));
+  if (s.none.length) out.push(el('p', {class: 'extra'}, noneLine(s.none)));
+  return out.filter(Boolean);
+}
+// showModel: the model is named on the head line only where it differs from the run before
+// (older) in the list; the head line's title always has it.
+function runCard(r, showModel) {
   const n = r.mentions.length, id = 'r' + uid(r.key);
   const c = controls(id, [r], 'bot reply, ' + when(r.started_at), MARKED);
   const who = [...new Set(r.mentions.map(m => m.sender))];
@@ -2759,13 +3065,14 @@ function runCard(r) {
     fit();
   });
   return el('article', {class: 'run' + (tri(r).done ? ' done' : ''), id: 'run-' + uid(r.key)},
-    el('div', {class: 'run-head'}, c.more, el('span', {class: 'who num'}, stamp(r.started_at)),
-      el('span', {class: 'quiet'}, r.model || 'model unknown'),
+    el('div', {class: 'run-head', title: 'Model: ' + (r.model || 'unknown')}, c.more,
+      el('span', {class: 'who num'}, stamp(r.started_at)),
+      showModel ? el('span', {class: 'quiet'}, r.model || 'model unknown') : null,
       r.silent ? chip('t-mute', 'Silent') : null,
       looksFailed(r.reply) ? chip('t-err', 'Error') : null,
       r.away ? chip('t-ask', 'Catch-up') : null, r.away ? el('span', {class: 'quiet num'}, win(r.away)) : null,
       ...sessChips(r.sessions), c.tick),
-    r.silent ? null : linkIds(el('div', {class: 'reply'}, ...(r.reply ? markdown(r.reply) : [el('p', null,
+    r.silent ? null : linkIds(el('div', {class: 'reply'}, ...(r.reply ? replyBody(r.reply) : [el('p', null,
       '(no reply recorded for this run)')])), r.sessions),
     c.panel,
     n ? d : el('p', {class: 'extra'}, 'No mention blocks in this run.'));
@@ -2780,8 +3087,8 @@ function paintReplies() {
   const older = d.total - d.items.length;
   result('replies', items.length, d.total, older > 0 && replyLimit < 500 && [plural(older, 'older run') + ' not loaded',
     () => { replyLimit = Math.min(500, replyLimit + 50); loadReplies(true); }]);
-  keepFocus('replies', () => paint('replies', JSON.stringify([d, f, midnight(), agent, asker, followData, [...openPanels], [...busy]]),
-    () => items.length ? items.map(runCard)
+  keepFocus('replies', () => paint('replies', JSON.stringify([d, f, SCOPE, midnight(), agent, asker, followData, [...openPanels], [...busy]]),
+    () => items.length ? items.map((r, i) => runCard(r, !items[i + 1] || items[i + 1].model !== r.model))
       : d.items.length && !activeOf('replies').length ? empty('Only silent runs ' + inScope('replies') + ' ('
         + d.items.length + '): the bot had nothing to say. "Show silent" lists them.')
       : noMatch('replies', 'The bot has not replied ' + inScope('replies') + ': no cron run has woken the model.')));
@@ -2789,12 +3096,11 @@ function paintReplies() {
 async function loadReplies(force) {
   // the timed refresh never rebuilds the list under a note being typed
   if (!force && document.activeElement && document.activeElement.matches('#replies textarea')) return;
-  const q = F.replies.q.trim(), scope = F.replies.scope;
+  const q = F.replies.q.trim(), scope = SCOPE;
   try {
-    const d = await api('/api/replies?limit=' + replyLimit + '&q=' + encodeURIComponent(q)
-      + '&hours=' + hoursOf(F.replies.scope).toFixed(2));
-    if (q !== F.replies.q.trim() || scope !== F.replies.scope) return;  // a stale answer
-    if (!q) count('replies', d.total);
+    const d = await api('/api/replies?limit=' + replyLimit + '&q=' + encodeURIComponent(q) + '&hours=' + HOURS[scope]);
+    if (q !== F.replies.q.trim() || scope !== SCOPE) return;  // a stale answer
+    count('replies', d.open, 't-accent', d.open + (d.open === 1 ? ' bot reply' : ' bot replies') + ' not done ' + inScope('replies'));
     replyData = {...d, q};
     paintReplies();
   } catch (e) { fail('replies', 'bot replies', e); }
@@ -2802,31 +3108,10 @@ async function loadReplies(force) {
 
 // --- follow-ups: every Ask and every agent session, grouped into threads, each linked back to
 // what it is about
-const parentOf = (f, byId) => String(f.source_key || '').startsWith('f:') ? byId.get(f.source_key.slice(2)) : null;
 // The follow-up a chain started from (the server's root_key): its source_key is the root source.
 function rootOf(f, byId) {
   for (let p, i = 0; i < 50 && (p = parentOf(f, byId)); i++) f = p;  // 50 guards a bad store
   return f;
-}
-// Threads newest activity first, each a list of turns newest first. A thread is one session; a
-// follow-up without a session joins its parent follow-up's thread (so Ask chains group too), or
-// the auto thread it was asked on. An auto turn (the session as the watcher started it) is the
-// oldest turn of its thread.
-function fuThreads(items) {
-  const byId = new Map(items.map(f => [f.id, f])), threads = new Map();
-  const tid = (f, depth) => {
-    if (f.session) return 's:' + f.session;
-    if (String(f.source_key || '').startsWith('s:')) return f.source_key;
-    const p = depth < 50 && parentOf(f, byId);  // the server only links to older ones; 50 guards a bad store
-    return p ? tid(p, depth + 1) : 'r:' + f.id;
-  };
-  for (const f of items) {
-    const t = tid(f, 0);
-    if (!threads.has(t)) threads.set(t, []);
-    threads.get(t).push(f);
-  }
-  for (const t of threads.values()) t.sort((a, b) => (a.mode === 'auto') - (b.mode === 'auto'));
-  return {byId, threads: [...threads.values()]};
 }
 // What Slack context went along with a follow-up, as one line ('' when nothing is known yet).
 function ctxOf(f) {
@@ -2899,9 +3184,9 @@ function fuThread(turns, byId) {
 }
 // The Follow-ups filters (keys of F.followups) that hide a thread.
 function hiddenBy(t, f) {
-  const since = Date.now() - hoursOf(f.scope) * 3600000, out = [];
+  const out = [];
   if (f.hidedone && isDone(t)) out.push('hidedone');
-  if (!t.some(x => Date.parse(x.at) >= since)) out.push('scope');
+  if (!inSpan(t, Date.now() - HOURS[SCOPE] * 3600000)) out.push('scope');
   if (f.running && !t.some(x => x.running)) out.push('running');
   if (f.agent && !t.some(x => x.mode !== 'ask')) out.push('agent');
   return out;
@@ -2910,10 +3195,10 @@ function paintFollowups() {
   if (!followData) return;
   const all = followData.items, f = F.followups, {byId, threads} = fuThreads(all), note = followData.note;
   const list = threads.filter(t => !hiddenBy(t, f).length);
-  const open = threads.filter(t => !isDone(t)).length;
-  count('followups', open, open && 't-follow');
+  const open = openThreads(all, Date.now() - HOURS[SCOPE] * 3600000);
+  count('followups', open, 't-follow', plural(open, 'follow-up thread') + ' not done ' + inScope('followups'));
   result('followups', list.length, threads.length);
-  keepFocus('followups', () => paint('followups', JSON.stringify([all, note, f, midnight(), agent, asker, [...openPanels], [...busy]]),
+  keepFocus('followups', () => paint('followups', JSON.stringify([all, note, f, SCOPE, midnight(), agent, asker, [...openPanels], [...busy]]),
     () => [note ? el('p', {class: 'note err', role: 'status'}, note) : null, ...(list.length ? list.map(t => fuThread(t, byId))
       : [noMatch('followups', 'No follow-ups ' + inScope('followups') + '. "Follow up" on a notification or a bot reply starts one.')])].filter(Boolean)));
 }
@@ -2933,25 +3218,31 @@ async function loadFollowups(force) {
 
 // --- activity
 async function loadActivity() {
-  const errOnly = F.activity.erronly;
+  const errOnly = F.activity.erronly, scope = SCOPE;
   try {
-    const d = await api('/api/activity');
-    count('activity', Object.values(d.counts).reduce((a, b) => a + b, 0));
+    const d = await api('/api/activity?limit=' + activityLimit + '&hours=' + HOURS[scope]);
+    count('activity', d.errors, 't-err', plural(d.errors, 'run') + ' ended in an error in the last ' + SPAN[scope]);
     paint('counts', JSON.stringify(d.counts), () => Object.keys(OUTCOME).map(k =>
       el('div', null, el('dt', null, OUTCOME[k]), el('dd', null, Number(d.counts[k] || 0).toLocaleString()))));
     const items = errOnly ? d.items.filter(i => i.outcome === 'error') : d.items;
-    result('activity', items.length, d.items.length);
+    const older = d.total - d.items.length;  // the tally names every run on record, not the loaded page
+    result('activity', items.length, d.total, older > 0 && activityLimit < 2000 && [plural(older, 'older run') + ' not loaded',
+      () => { activityLimit = Math.min(2000, activityLimit + 200); loadActivity(); }]);
     paint('activity', JSON.stringify([items, errOnly]), () => {
       if (!items.length) return noMatch('activity', 'No runs recorded yet.');
-      const row = i => el('tr', null, el('td', {class: 'num'}, when(i.claimed_at)),
-        el('td', {class: 'num'}, when(i.finished_at)),
-        el('td', null, chip(TONE[i.outcome] || 't-mute', OUTCOME[i.outcome] || String(i.outcome)),
-          i.away ? ' ' : null, i.away ? chip('t-ask', 'Catch-up') : null),
-        el('td', {class: 'quiet'}, String(i.status || '-')),
-        el('td', null, i.error ? el('span', {class: 'err'}, String(i.error)) : null,
-          i.away ? el('span', {class: 'quiet num'}, (i.error ? ' \u00b7 ' : '') + 'away ' + win(i.away)) : null));
+      // no Status column: the outcome chip says it; a status the outcome does not imply is in Detail
+      const row = i => {
+        const note = statusNote(i), parts = [i.error ? el('span', {class: 'err'}, String(i.error)) : null,
+          note ? el('span', {class: 'quiet'}, note) : null,
+          i.away ? el('span', {class: 'quiet num'}, 'away ' + win(i.away)) : null].filter(Boolean);
+        return el('tr', null, el('td', {class: 'num'}, when(i.claimed_at)),
+          el('td', {class: 'num'}, when(i.finished_at)),
+          el('td', null, chip(TONE[i.outcome] || 't-mute', OUTCOME[i.outcome] || String(i.outcome)),
+            i.away ? ' ' : null, i.away ? chip('t-ask', 'Catch-up') : null),
+          el('td', null, ...parts.flatMap((p, k) => k ? [sep(), p] : [p])));
+      };
       return el('div', {class: 'scroll'}, el('table', null,
-        el('thead', null, el('tr', null, ...['Claimed', 'Finished', 'Outcome', 'Status', 'Detail'].map(
+        el('thead', null, el('tr', null, ...['Claimed', 'Finished', 'Outcome', 'Detail'].map(
           h => el('th', {scope: 'col'}, h)))),
         el('tbody', null, ...items.map(row))));
     });
@@ -2962,9 +3253,13 @@ async function loadActivity() {
 async function loadReviews() {
   try {
     const d = await api('/api/reviews');
-    count('reviews', d.rows.length);
+    count('reviews', d.running, 't-ok', plural(d.running, 'review session') + ' running');
     paint('reviews', JSON.stringify(d), () => {
-      if (!d.rows.length) return empty(d.note || 'No review sessions.');
+      if (!d.rows.length) {
+        return d.setup ? el('p', {class: 'note'}, 'No review sessions recorded. The background review agent is opt-in: set ',
+          el('code', {class: 'cmd'}, 'SLACK_REVIEW_AGENT'), ' in ', el('code', {class: 'cmd'}, '~/.hermes/.env'),
+          ' (SKILL.md, "Background review agent").') : empty(d.note || 'No review sessions.');
+      }
       const cols = Object.keys(d.rows[0]);
       return el('div', {class: 'scroll'}, el('table', null,
         el('thead', null, el('tr', null, ...cols.map(c => el('th', {scope: 'col'}, c)))),
@@ -3007,79 +3302,33 @@ function route(fallback) {
 }
 addEventListener('hashchange', () => route());
 
-// --- filter bar: one per tab, built from BARS. scopes: the segmented time scope [value, label]
-// and `scope` its default; toggles: [key, label, tone]; apply(key): what a change has to redo.
-// Time scopes, the same four on every tab (default 24h): hours back from now. 2w is the whole
-// retention window (SLACK_DASHBOARD_RETENTION_DAYS, 14 by default); the server keeps nothing older.
-const HOURS = {'24h': 24, '3d': 72, '7d': 168, '2w': 336};
-const SPAN = {'24h': '24 hours', '3d': '3 days', '7d': '7 days', '2w': '2 weeks'};  // empty states
-// "away": the newest catch-up; its items come by /api/mentions?away=1, the hours are for the live fetch
-const hoursOf = scope => scope !== 'away' ? HOURS[scope]
-  : away ? Math.min(2160, Math.max(1, (Date.now() - Date.parse(away.from)) / 3600000)) : 24;
-const inScope = name => F[name].scope === 'away' ? 'while you were away' : 'in the last ' + SPAN[F[name].scope];
-// A scope saved by an older version: today -> 24h, a length ("30d", "7 days", "720h") -> the
-// nearest scope, anything else ("all") -> 2w.
-function scopeOf(v) {
-  if (Object.hasOwn(HOURS, v) || v === 'away') return v;
-  if (v === 'today') return '24h';
-  const m = /^(\d+(?:\.\d+)?)\s*([hdw])/i.exec(String(v).trim());
-  if (!m) return '2w';
-  const h = m[1] * {h: 1, d: 24, w: 168}[m[2].toLowerCase()];
-  return Object.keys(HOURS).reduce((a, b) => Math.abs(HOURS[b] - h) < Math.abs(HOURS[a] - h) ? b : a);
-}
-const SCOPES = [['24h', '24h'], ['3d', '3d'], ['7d', '7d'], ['2w', '2w']];
-const BARS = {
-  notifications: {noun: 'mentions', search: 'Search sender, source or text', scope: '24h',
-    scopes: [...SCOPES, ['away', 'Away']],  // Away shows only while a catch-up is recorded
-    toggles: [['asks', 'Asks you only', 't-ask'], ['hidedone', 'Hide done', 't-accent']],
-    apply: key => key === 'scope' ? loadMentions(true) : paintMentions()},
-  replies: {noun: 'runs', search: 'Search replies and mentions', scopes: SCOPES, scope: '24h',
-    toggles: [['silent', 'Show silent', 't-accent'], ['hidedone', 'Hide done', 't-accent'],
-      ['hasfu', 'Has follow-up', 't-follow']],
-    apply: key => { if (key !== 'scope' && key !== 'q') return paintReplies();
-      replyLimit = 50; loadReplies(true); }},  // a new scope or search starts on its first page
-  followups: {noun: 'threads', scopes: SCOPES, scope: '24h',
-    toggles: [['hidedone', 'Hide done', 't-accent'], ['running', 'Running only', 't-ok'],
-      ['agent', 'Agent only', 't-follow']],
-    apply: () => paintFollowups()},
-  activity: {noun: 'runs', toggles: [['erronly', 'Errors only', 't-err']], apply: () => loadActivity()},
-};
-const defaults = name => ({...(BARS[name].scopes ? {scope: BARS[name].scope} : {}),
-  ...(BARS[name].search ? {q: ''} : {}), ...Object.fromEntries(BARS[name].toggles.map(t => [t[0], false]))});
-// The state of every filter, per tab. Kept in localStorage "smw-filters" as one versioned JSON
-// value (v2: {v, tab, <tab>: {scope, q, toggles}}) and read here, before the first fetch.
-const F = Object.fromEntries(Object.keys(BARS).map(name => [name, defaults(name)]));
-// v1 (2.13.1) had one window dropdown (hours in `win`) and one `today` switch shared by three
-// tabs: both are the time scope now (scopeOf maps them).
-function migrate(s) {
-  const today = s.today === true ? 'today' : undefined;
-  return {tab: s.tab,
-    notifications: {scope: today || (s.win ? s.win + 'h' : undefined)},
-    replies: {scope: today, silent: s.silent, hidedone: s.hidedone, q: s.q},
-    followups: {scope: today, hidedone: s['hidedone-f']}, activity: {erronly: s.erronly}};
-}
-let saved = {};
-try {
-  const s = JSON.parse(localStorage.getItem('smw-filters'));
-  saved = s && s.v === 2 ? s : s && s.v === 1 ? migrate(s) : {};
-} catch (e) { /* no storage or not JSON: defaults */ }
-for (const [name, f] of Object.entries(F)) {  // known keys only, each with a value of its kind
-  const got = saved[name] || {};
-  for (const k of Object.keys(f)) {
-    if (k === 'scope') { if (typeof got.scope === 'string') f.scope = scopeOf(got.scope); }
-    else if (typeof got[k] === typeof f[k]) f[k] = got[k];
-  }
-}
+// --- filter bar: one per tab, built from BARS (above, with the stored state)
+// the hours the live fetch asks Slack for: the scope, or back to the start of the catch-up on "Away"
+const hoursOf = () => awayView && away ? Math.min(2160, Math.max(1, (Date.now() - Date.parse(away.from)) / 3600000))
+  : HOURS[SCOPE];
+// what a tab's time control shows: the shared scope, or "away" on Notifications while that view is on
+const scopeFor = name => name === 'notifications' && awayView ? 'away' : SCOPE;
+const inScope = name => scopeFor(name) === 'away' ? 'while you were away' : 'in the last ' + SPAN[SCOPE];
 function saveFilters() {
   try {
-    localStorage.setItem('smw-filters', JSON.stringify({v: 2, tab, ...F}));
+    localStorage.setItem('smw-filters', JSON.stringify({v: 3, tab, scope: SCOPE, ...F}));
   } catch (e) { /* this page only */ }
 }
-// What differs from the defaults on a tab, as [{key, label}]: the chips under the bar.
+// One time scope for Notifications, Bot replies and Follow-ups (and the Activity badge): a change
+// on one tab changes all. "away" (Notifications only) is a view of the newest catch-up; it leaves
+// the scope of the other tabs as it is.
+function setScope(value) {
+  awayView = value === 'away';
+  if (!awayView) SCOPE = value;
+  saveFilters();
+  for (const name of Object.keys(BARS)) syncBar(name);
+  replyLimit = 50;  // a new scope starts on its first page
+  loadMentions(true); loadReplies(true); paintFollowups(); loadActivity();
+}
+// What differs from the defaults on a tab, as [{key, label}]: the chips under the bar. The time
+// scope has no chip: its control already shows it.
 function activeOf(name) {
   const cfg = BARS[name], f = F[name], out = [];
-  if (cfg.scopes && f.scope !== cfg.scope) out.push({key: 'scope', label: f.scope === 'away' ? 'Missed while away'
-    : cfg.scopes.find(o => o[0] === f.scope)[1]});
   for (const [key, label] of cfg.toggles) if (f[key]) out.push({key, label});
   const q = (f.q || '').trim();
   if (q) out.push({key: 'q', label: 'Search: ' + (q.length > 28 ? q.slice(0, 27) + '\u2026' : q)});
@@ -3097,7 +3346,7 @@ function clearAll(name) {
   syncBar(name);
   // the button that was pressed is gone
   $('filters-' + name).querySelector('input, [aria-checked=true], button').focus();
-  BARS[name].apply('scope');
+  BARS[name].apply('q');
 }
 // Zero results: say which filters are on and offer the way out; `plain` when none is.
 function noMatch(name, plain) {
@@ -3126,18 +3375,20 @@ function buildBar(name) {
     ui.q.addEventListener('keydown', e => { if (e.key === 'Escape' && ui.q.value) setFilter(name, 'q', ''); });
     parts.push(el('div', {class: 'search'}, icon('search'), ui.q, ui.clear));
   }
-  if (cfg.scopes) {  // a radio group: one tab stop, the arrow keys move and select
+  if (cfg.scoped) {  // a radio group: one tab stop, the arrow keys move and select
+    // "Away" (Notifications) shows only while a catch-up is recorded
+    const all = name === 'notifications' ? [...SCOPES, ['away', 'Away']] : SCOPES;
     const seg = el('div', {class: 'seg', role: 'radiogroup', 'aria-label': 'Time scope'});
-    cfg.scopes.forEach(([value, label]) => {
+    all.forEach(([value, label]) => {
       const b = ui.seg[value] = el('button', {type: 'button', role: 'radio'}, label);
-      b.addEventListener('click', () => setFilter(name, 'scope', value));
+      b.addEventListener('click', () => setScope(value));
       b.addEventListener('keydown', e => {
-        const opts = cfg.scopes.map(o => o[0]).filter(v => !ui.seg[v].hidden), n = opts.length, i = opts.indexOf(value);
+        const opts = all.map(o => o[0]).filter(v => !ui.seg[v].hidden), n = opts.length, i = opts.indexOf(value);
         const to = {ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: n - 1}[e.key];
         if (to === undefined) return;
         e.preventDefault();
         const next = opts[(to + n) % n];
-        setFilter(name, 'scope', next);
+        setScope(next);
         ui.seg[next].focus();
       });
       seg.append(b);
@@ -3167,16 +3418,17 @@ function buildBar(name) {
 }
 // The controls of a bar follow F; then the chips under it.
 function syncBar(name) {
-  const f = F[name], ui = bars[name];
+  const f = F[name], ui = bars[name], scope = scopeFor(name);
+  if (!ui) return;  // a bar that is not built yet draws itself from F and SCOPE
   if (ui.q) {
     if (ui.q.value !== f.q) ui.q.value = f.q;
     ui.clear.hidden = !f.q;
   }
   for (const [value, b] of Object.entries(ui.seg)) {
-    b.setAttribute('aria-checked', String(value === f.scope));
-    b.tabIndex = value === f.scope ? 0 : -1;
+    b.setAttribute('aria-checked', String(value === scope));
+    b.tabIndex = value === scope ? 0 : -1;
   }
-  if (ui.seg.away) ui.seg.away.hidden = !away && f.scope !== 'away';  // never hide the checked segment
+  if (ui.seg.away) ui.seg.away.hidden = !away && !awayView;  // never hide the checked segment
   for (const [key, b] of Object.entries(ui.tog)) b.setAttribute('aria-pressed', String(f[key]));
   if (ui.more) ui.more.textContent = 'Filters (' + Object.keys(ui.tog).filter(key => f[key]).length + ')';
   drawActive(name);
@@ -3221,6 +3473,26 @@ addEventListener('keydown', e => {
   e.preventDefault();
   q.focus();
   q.select();
+});
+// Notifications from the keyboard: j / k walk the rows that show, x ticks "Done" on the focused
+// row, f opens its follow-up panel. Never while a field has the caret.
+const rowsOf = () => [...$('mentions').querySelectorAll('.row')].filter(r => r.offsetParent);
+addEventListener('keydown', e => {
+  if (tab !== 'notifications' || e.ctrlKey || e.metaKey || e.altKey || !['j', 'k', 'x', 'f'].includes(e.key)
+      || e.target.closest('input:not([type=checkbox]), textarea, select, [contenteditable]')) return;
+  const rows = rowsOf(), cur = document.activeElement.closest('#mentions .row'), i = rows.indexOf(cur);
+  if (e.key === 'j' || e.key === 'k') {
+    const to = rows[i < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, i + (e.key === 'j' ? 1 : -1)))];
+    if (!to) return;
+    e.preventDefault();
+    to.focus();  // scrolls it into view; scroll-padding clears the sticky bar and the status line
+  } else if (cur) {
+    e.preventDefault();
+    if (e.key === 'f') return cur.querySelector(':scope > .fu').click();
+    cur.querySelector('.tick input').click();
+    const left = rowsOf();  // a ticked row moves to "Done": the focus stays at its place in the list
+    if (left.length) left[Math.min(Math.max(i, 0), left.length - 1)].focus();
+  }
 });
 addEventListener('resize', fit);
 
