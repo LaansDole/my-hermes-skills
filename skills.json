@@ -138,6 +138,14 @@
       "url": "https://github.com/LaansDole/my-hermes-skills/tree/main/skills/sci-hub-access"
     },
     {
+      "name": "shipping-sprint-tickets",
+      "version": "1.0.0",
+      "description": "Use when asked to work through, implement, or ship the user's in-progress tickets in the active sprint, or one named ticket (e.g. \"ship PROJ-123\"), unattended, with PRs against the integration branch and demo videos attached to the tickets; also when another agent session holds the shared local dev stack and a demo must wait for it.",
+      "category": "Coding Workflow",
+      "path": "skills/productivity/shipping-sprint-tickets",
+      "url": "https://github.com/LaansDole/my-hermes-skills/tree/main/skills/productivity/shipping-sprint-tickets"
+    },
+    {
       "name": "slack-mention-watch",
       "version": "2.19.0",
       "description": "Use when the user asks about Slack pings, mentions or what they missed, wants @mention alerts or a triaged digest while away, or asks to start/stop/open the mention dashboard (local UI server); can opt-in auto-react (:eyes: to questions, :raised_hands: to thanks) and opt-in start a background read-only review agent for PRs it is asked to review.",
@@ -258,6 +266,14 @@
           "category": "Coding Workflow",
           "path": "skills/oh-my-pi",
           "url": "https://github.com/LaansDole/my-hermes-skills/tree/main/skills/oh-my-pi"
+        },
+        {
+          "name": "shipping-sprint-tickets",
+          "version": "1.0.0",
+          "description": "Use when asked to work through, implement, or ship the user's in-progress tickets in the active sprint, or one named ticket (e.g. \"ship PROJ-123\"), unattended, with PRs against the integration branch and demo videos attached to the tickets; also when another agent session holds the shared local dev stack and a demo must wait for it.",
+          "category": "Coding Workflow",
+          "path": "skills/productivity/shipping-sprint-tickets",
+          "url": "https://github.com/LaansDole/my-hermes-skills/tree/main/skills/productivity/shipping-sprint-tickets"
         },
         {
           "name": "superpowers-using-superpowers",

@@ -47,6 +47,7 @@ SKILL_SECTIONS = {
     "auditing-worktrees":               "Coding Workflow",
     "demo-runbook":                     "Coding Workflow",
     "superpowers-using-superpowers":    "Coding Workflow",
+    "shipping-sprint-tickets":          "Coding Workflow",
     "hermes-deepseek-cache":            "Agent & Machine Setup",
     "memory-ui":                        "Agent & Machine Setup",
     "mnemosyne-obsidian-mirror":        "Agent & Machine Setup",
