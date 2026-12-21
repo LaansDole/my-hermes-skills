@@ -635,7 +635,7 @@ class SectionTests(unittest.TestCase):
         "Research & Writing": ["covidence-full-text-retrieval", "covidence-full-text-review",
                                "covidence-screening", "sci-hub-access", "writing-reports"],
         "Coding Workflow": ["auditing-worktrees", "demo-runbook", "multi-repo-pr-review-merge-round",
-                            "oh-my-pi", "superpowers-using-superpowers"],
+                            "oh-my-pi", "shipping-sprint-tickets", "superpowers-using-superpowers"],
         "Agent & Machine Setup": ["hermes-deepseek-cache", "mac-windows-game-setup", "memory-ui",
                                   "mnemosyne-obsidian-mirror", "oh-my-ghostty"],
         "Browser Automation": ["camofox-browser", "ilearning-autoadvance"],
