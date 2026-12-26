@@ -7,6 +7,7 @@ Run:  python3 -m unittest -v tests.test_demo_runbook
 import importlib.util
 import json
 import re
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -73,6 +74,51 @@ class CaptionPlanTests(unittest.TestCase):
         for cap in spec["captions"]:
             self.assertIn("line1", cap)
             self.assertIn("label", cap)
+
+
+class PointerAndUrlTests(unittest.TestCase):
+    EVENTS = [(100.0, "move", 200.0, 100.0), (100.5, "down", 200.0, 100.0)]
+
+    def _dir(self, times, pointer=None):
+        d = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (d / "times.txt").write_text(times)
+        if pointer is not None:
+            (d / "pointer.txt").write_text(pointer)
+        return str(d)
+
+    def test_recording_logs_are_parsed(self):
+        d = self._dir("000000.jpg 1.5 1600 http://x/a b\n", "1.0 move 3 4\n1.2 down 3 4\n")
+        self.assertEqual(cv.read_times(d), [("000000.jpg", 1.5, 1600.0, "http://x/a b")])
+        self.assertEqual(cv.read_pointer(d), [(1.0, "move", 3.0, 4.0), (1.2, "down", 3.0, 4.0)])
+
+    def test_recordings_without_url_or_pointer_are_refused(self):
+        with self.assertRaises(SystemExit):
+            cv.read_times(self._dir("000000.jpg 1.5\n"))
+        with self.assertRaises(SystemExit):
+            cv.read_pointer(self._dir("000000.jpg 1.5 1600 http://x/\n"))
+
+    def test_pointer_glides_then_rings_on_press(self):
+        home = (0.0, 0.0)
+        self.assertEqual(cv.pointer_at(self.EVENTS, 99.0, home), (0.0, 0.0, False))
+        x, _, _ = cv.pointer_at(self.EVENTS, 100.0 - cv.GLIDE / 2, home)
+        self.assertAlmostEqual(x, 100.0)
+        self.assertEqual(cv.pointer_at(self.EVENTS, 100.5, home), (200.0, 100.0, True))
+        self.assertFalse(cv.pointer_at(self.EVENTS, 100.5 + cv.RING, home)[2])
+
+    def test_press_ring_keeps_its_length_in_a_capped_gap(self):
+        rows = [("000000.jpg", 99.0, 1600.0, "u"), ("000001.jpg", 160.0, 1600.0, "u")]
+        entries, _, _ = cv.plan(rows, {"captions": [], "max_gap": 4}, cv.pointer_breaks(self.EVENTS))
+        ring = [d for _, d, wall in entries if 100.5 <= wall < 100.5 + cv.RING - 1e-6]
+        self.assertAlmostEqual(sum(ring), cv.RING)
+        self.assertAlmostEqual(sum(e[1] for e in entries), 4 + 1.5)  # the last frame holds 1.5 s
+
+    def test_pointer_breaks_keep_the_total_duration(self):
+        rows = [("000000.jpg", 99.0, 1600.0, "u"), ("000001.jpg", 102.0, 1600.0, "u")]
+        spec = {"captions": []}
+        whole, _, _ = cv.plan(rows, spec)
+        split, _, _ = cv.plan(rows, spec, cv.pointer_breaks(self.EVENTS))
+        self.assertGreater(len(split), len(whole))
+        self.assertAlmostEqual(sum(e[1] for e in split), sum(e[1] for e in whole))
 
 
 class PageBuildTests(unittest.TestCase):
