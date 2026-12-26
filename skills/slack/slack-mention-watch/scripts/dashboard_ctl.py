@@ -35,8 +35,9 @@ LOG = os.path.join(HOME, "logs", "slack-dashboard.log")
 REMOTE_STATE = os.path.join(HOME, "scripts", ".slack-dashboard-remote.json")  # written by the gate
 REMOTE_OUT = os.path.join(HOME, "logs", "slack-dashboard-remote.out")  # the gate's start-up words
 # Seconds; a Hermes quick command is killed after 30. LOCK_WAIT: for another command to finish.
-# REMOTE_WAIT: all of `remote start`, that wait included; ending a gate that hangs comes on top.
-LOCK_WAIT, REMOTE_WAIT = 10, 22
+# REMOTE_WAIT: all of `remote start`, that wait included; ending a gate and a tailscale child that
+# both hang takes up to 9 more.
+LOCK_WAIT, REMOTE_WAIT = 10, 18
 
 
 def listening(port):
