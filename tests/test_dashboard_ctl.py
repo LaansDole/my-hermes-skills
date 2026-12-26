@@ -132,6 +132,10 @@ class RemoteCtlTest(tr.FakeTailscale, unittest.TestCase):
         self.addCleanup(lambda: (p.poll() is None and p.kill(), p.wait(), p.stdout.close()))
         return p
 
+    def start_sharing(self):
+        r = self.ctl("remote", "start")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def starting(self):
         """`remote start` in the background, caught in its preflight: not sharing yet."""
         self.world(slow_status=1.5)
@@ -224,7 +228,7 @@ class RemoteCtlTest(tr.FakeTailscale, unittest.TestCase):
 
     def test_orphaned_tailscale_child(self):
         """A SIGKILLed gate cannot stop its tailscale child: `remote stop` (and a new start) does."""
-        self.assertEqual(self.ctl("remote", "start").returncode, 0)
+        self.start_sharing()
         st = json.loads(self.state.read_text())
         os.kill(st["pid"], signal.SIGKILL)
         self.assertTrue(self.gone(st["pid"]))
@@ -238,7 +242,7 @@ class RemoteCtlTest(tr.FakeTailscale, unittest.TestCase):
         self.assertEqual(self.mappings(), [])
         self.assertFalse(self.state.exists())
         # and a new start after another kill clears the old child before it shares again
-        self.assertEqual(self.ctl("remote", "start").returncode, 0)
+        self.start_sharing()
         st = json.loads(self.state.read_text())
         os.kill(st["pid"], signal.SIGKILL)
         self.assertTrue(self.gone(st["pid"]))
@@ -250,18 +254,18 @@ class RemoteCtlTest(tr.FakeTailscale, unittest.TestCase):
     def test_stop_ends_the_program_behind_a_wrapper_script(self):
         self.wrap_cli()
         self.world(slow_bye=1)  # the script is gone at once, the real program a second later
-        self.assertEqual(self.ctl("remote", "start").returncode, 0)
+        self.start_sharing()
         self.assertEqual(len(self.serves()), 2)  # the script and the real program
         r = self.ctl("remote", "stop")
         self.assertEqual(self.serves(), [])  # looked up right after "stopped", without a wait
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "remote access stopped"))
         self.assertEqual(self.mappings(), [])
-        self.assertEqual(self.ctl("remote", "start").returncode, 0)  # the HTTPS port is free again
+        self.start_sharing()  # the HTTPS port is free again
 
     def test_stop_after_sigkill_of_the_gate_behind_a_wrapper_script(self):
         self.wrap_cli()
         self.world(slow_bye=1)
-        self.assertEqual(self.ctl("remote", "start").returncode, 0)
+        self.start_sharing()
         st = json.loads(self.state.read_text())
         os.kill(st["pid"], signal.SIGKILL)
         self.assertTrue(self.gone(st["pid"]))
@@ -278,7 +282,7 @@ class RemoteCtlTest(tr.FakeTailscale, unittest.TestCase):
 
     def test_gate_ends_the_program_when_its_wrapper_script_dies(self):
         self.wrap_cli()
-        self.assertEqual(self.ctl("remote", "start").returncode, 0)
+        self.start_sharing()
         st = json.loads(self.state.read_text())
         os.kill(st["child_pid"], signal.SIGKILL)
         self.assertTrue(self.gone(st["pid"]))  # the gate stops by itself
@@ -287,12 +291,13 @@ class RemoteCtlTest(tr.FakeTailscale, unittest.TestCase):
 
     def test_stop_that_cannot_end_serve_says_so(self):
         """For example a wrapper that runs `sudo tailscale`: not ours to signal."""
+        gate_port = free_port()  # its own: `remote stop` ends every process with these arguments
         left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "serve",
-                                 "--https=443", "http://127.0.0.1:5"])
+                                 "--https=443", f"http://127.0.0.1:{gate_port}"])
         self.addCleanup(lambda: (left.kill(), left.wait()))
         self.state.parent.mkdir(parents=True)
         self.state.write_text(json.dumps({"pid": 0, "child_pid": left.pid, "https_port": 443,
-                                          "gate_port": 5, "url": tr.ORIGIN, "mode": "view"}))
+                                          "gate_port": gate_port, "url": tr.ORIGIN, "mode": "view"}))
         ctl, out = self.ctl_module(), io.StringIO()
         for args in (["remote", "stop"], ["stop", "--port", self.port]):
             with mock.patch.object(ctl.os, "kill", side_effect=PermissionError), \
@@ -344,14 +349,14 @@ class RemoteCtlTest(tr.FakeTailscale, unittest.TestCase):
         self.assertEqual(self.ctl("remote", "stop").stdout.strip(), "remote access off")
 
     def test_detached_children_do_not_hold_the_lock(self):
-        self.assertEqual(self.ctl("remote", "start").returncode, 0)
+        self.start_sharing()
         with open(f"{self.state}.lock") as lock:  # the gate, serve and the dashboard run on
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.assertEqual(self.through_the_gate(), 200)
         self.assertEqual(stat.S_IMODE(os.stat(f"{self.state}.lock").st_mode), 0o600)
 
     def test_start_brings_back_a_crashed_dashboard(self):
-        self.assertEqual(self.ctl("remote", "start").returncode, 0)
+        self.start_sharing()
         gate, dead = json.loads(self.state.read_text())["pid"], self.dashboard()["pid"]
         os.kill(dead, signal.SIGKILL)
         self.assertTrue(self.gone(dead))
@@ -378,7 +383,7 @@ class RemoteCtlTest(tr.FakeTailscale, unittest.TestCase):
             self.assertNotEqual(s.connect_ex(("127.0.0.1", int(default))), 0)
 
     def test_plain_stop_also_stops_remote(self):
-        self.assertEqual(self.ctl("remote", "start").returncode, 0)
+        self.start_sharing()
         st = json.loads(self.state.read_text())
         r = self.ctl("stop")
         self.assertIn("remote access stopped", r.stdout)
