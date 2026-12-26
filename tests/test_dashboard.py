@@ -1495,7 +1495,7 @@ class TriageHttpTest(TriageBase, HttpBase):
         # the controls: an outlined Follow up button, and a real label around the checkbox and "Done"
         for want in ("class: isFollow(items) ? 'fu on' : 'fu', id: 'fu-' + id",
                      "el('label', {class: 'tick'}, cb, 'Done')", "id: 'cb-' + id, 'aria-label': 'Done: ' + label",
-                     "button.fu {", "button.fu { min-height: 36px; }", ".tick { min-height: 36px; }",
+                     "button.fu {",
                      ".run-head .tick { margin-left: auto;"):
             self.assertIn(want, page)
         self.assertNotIn("Dealt with: ", page)
@@ -2046,6 +2046,63 @@ class AwayHttpTest(AwayBase, HttpBase):
             code, _, raw = self.post(None, path=f"/api/waiting?job={ALERTS}")
             self.assertEqual((code, json.loads(raw)), (200, {"output": "Since x", "exit": 0}))
             self.assertEqual(run.call_count, 1)
+
+
+class RemoteTest(TriageBase, HttpBase):
+    """The phone gate (dashboard_remote.py) names its mode in X-Dashboard-Remote."""
+
+    def test_header_marks_the_page(self):
+        for mode in ("view", "full"):
+            code, _, page = self.req("GET", "/", X_Dashboard_Remote=mode)
+            self.assertEqual(code, 200)
+            self.assertRegex(page, rf'<html [^>]*data-remote="{mode}"')
+
+    def test_no_or_unknown_mode_leaves_the_page_local(self):
+        local = self.req("GET", "/")[2]
+        self.assertNotIn("data-remote=", local)
+        for junk in ("admin", "", "View", 'view" onload="x'):
+            self.assertEqual(self.req("GET", "/", X_Dashboard_Remote=junk)[2], local, junk)
+
+    def test_header_only_hides_controls(self):  # what a mode may do is enforced by the gate
+        self.ask("ok")
+        body = {"key": "run:s1", "question": "why?", "mode": "ask", "thread": False}
+        code, _, raw = self.post(body, path="/api/followup", X_Dashboard_Remote="view")
+        self.assertEqual((code, json.loads(raw)["ok"]), (200, True))
+        for _ in range(200):  # the worker is done before the temp home goes away
+            if not any(f["running"] for f in json.loads(self.req("GET", "/api/followups")[2])["items"]):
+                break
+            time.sleep(0.05)
+        code, _, raw = self.post({"job": DIGEST, "action": "pause"}, X_Dashboard_Remote="view")
+        self.assertEqual((code, json.loads(raw)["ok"]), (200, True))
+        self.assertEqual(self.calls(), [["cron", "pause", DIGEST]])
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_unreachable_is_told_apart_from_an_error_answer(self):
+        page = self.req("GET", "/")[2]
+        src = page[page.index("// --- reach:"):page.index("// --- end reach")]
+        js = src + r"""
+const seen = [];
+function reached(ok) { seen.push(ok); }
+const answer = (status, body) => async () => new Response(body, {status});
+const cases = [async () => { throw new TypeError('Failed to fetch'); },
+  async () => { throw new DOMException('timed out', 'TimeoutError'); },
+  answer(502, '{"error": "dashboard is down"}'), answer(502, '<html>'),
+  answer(500, '{"error": "boom"}'), answer(200, '{"items": []}')];
+(async () => {
+  const out = [];
+  for (const f of cases) {
+    globalThis.fetch = f;
+    out.push(await api('/api/status').then(d => d, e => [!!e.offline, e.message]));
+  }
+  console.log(JSON.stringify([out, seen]));
+})();
+"""
+        out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.stderr, "")
+        gone = [True, "no answer"]
+        self.assertEqual(json.loads(out.stdout), [
+            [gone, gone, gone, gone, [False, "boom"], {"items": []}],
+            [False, False, False, False, True, True]])
 
 
 if __name__ == "__main__":

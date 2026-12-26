@@ -1539,6 +1539,11 @@ class Handler(BaseHTTPRequestHandler):
                        "form-action 'none'; frame-ancestors 'none'")
                 page = PAGE.replace("__CSRF__", self.server.token).replace(
                     "__NONCE__", self.server.nonce)
+                # the phone gate (dashboard_remote.py) names its mode here. It only hides controls on
+                # the page; what a mode may do is enforced by the gate.
+                mode = self.headers.get("X-Dashboard-Remote")
+                if mode in ("view", "full"):
+                    page = page.replace('<html lang="en">', f'<html lang="en" data-remote="{mode}">', 1)
                 return self._send(200, page, "text/html; charset=utf-8",
                                   (("Content-Security-Policy", csp),
                                    ("Referrer-Policy", "no-referrer")))
@@ -1671,7 +1676,7 @@ PAGE = r"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="csrf" content="__CSRF__">
 <meta name="color-scheme" content="light dark">
 <title>Slack mention watch</title>
@@ -1693,7 +1698,7 @@ PAGE = r"""<!doctype html>
   --accent-t: #d3daf7; --ask-t: #edd7c0; --follow-t: #f1d1df; --ok-t: #c8e4d0; --err-t: #f5d2ce;
   --info-t: #bfe3ec; --mute-t: #d2d5db;
   --follow-fill: var(--follow); --follow-fill-hi: #742952;
-  --pad: 48px;
+  --pad: max(48px, env(safe-area-inset-left), env(safe-area-inset-right));
   --ui: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
   --read: Charter, "Iowan Old Style", Georgia, serif;
   --mono: ui-monospace, Menlo, Consolas, monospace;
@@ -1709,12 +1714,15 @@ PAGE = r"""<!doctype html>
     --follow-fill: #753556; --follow-fill-hi: #7b385a;
   }
 }
-@media (width <= 640px) { :root { --pad: 16px; } }
+@media (width <= 640px) {
+  :root { --pad: max(16px, env(safe-area-inset-left), env(safe-area-inset-right)); }
+}
 * { box-sizing: border-box; }
 /* scroll-padding: a row scrolled to (keyboard focus, a jump) clears the sticky filter bar */
 html { scrollbar-color: var(--edge) var(--paper); scroll-padding: 128px 0 64px; }
+@media (width <= 640px) { html { scroll-padding-top: 188px; } }  /* the bar is three rows there */
 /* overflow-wrap is inherited: no long name, model or command can widen the page past the viewport */
-body { margin: 0; padding: 0 0 96px; background: var(--paper); color: var(--ink);
+body { margin: 0; padding: 0 0 calc(96px + env(safe-area-inset-bottom)); background: var(--paper); color: var(--ink);
        font: 0.9375rem/1.55 var(--ui); caret-color: var(--accent); accent-color: var(--accent);
        overflow-wrap: anywhere; }
 ::selection { background: var(--accent); color: var(--on-accent); }
@@ -1808,14 +1816,12 @@ button.fu.on, button.fu.on:hover:not(:disabled), button.fu.on:active:not(:disabl
 button.fu.on:hover:not(:disabled), button.fu.on:active:not(:disabled) {
   box-shadow: inset 0 0 0 1px var(--follow); }
 label { display: inline-flex; align-items: center; gap: 8px; }
-@media (width <= 640px) {
-  button, input[type=datetime-local], input[type=search] { min-height: 44px; }
-  button.fu { min-height: 36px; }
-  .awayline button.link, .group button.link, #flash button.link { min-height: 36px; }
-}
 
 /* header band: one block per watched job */
-header { background: var(--band); border-bottom: 1px solid var(--rule); }
+header { padding-top: env(safe-area-inset-top); background: var(--band); border-bottom: 1px solid var(--rule); }
+/* opened through the phone gate: a quiet "Remote" chip above the jobs */
+.remote { padding: 12px var(--pad) 0; line-height: 1; }
+html[data-remote] #jobs > :first-child { padding-top: 12px; }
 .job { padding: 22px var(--pad) 0; }
 .job.plain { padding-bottom: 22px; }
 .job + .job { border-top: 1px solid var(--rule); }
@@ -1847,10 +1853,14 @@ h2 span { font-weight: 400; color: var(--ink-2); }
   .progress-l span:nth-child(2) { grid-row: 2; grid-column: 1 / -1; }
 }
 /* the status line ("Marked done. Undo") sticks to the bottom of the window, so it shows wherever
-   the list is scrolled: a flat band under a rule, no shadow */
-#flash { position: sticky; bottom: 0; z-index: 3; padding: 0 var(--pad); background: var(--band);
-         font-weight: 600; }
-#flash:not(:empty) { padding-block: 12px; border-top: 1px solid var(--edge); }
+   the list is scrolled: a flat band under a rule, no shadow. Above it, while the server does not
+   answer, the one line that says so. The lower of the two clears the phone's home indicator. */
+#foot { position: sticky; bottom: 0; z-index: 3; }
+#flash, #offline { padding: 0 var(--pad); background: var(--band); font-weight: 600; }
+#flash:not(:empty), #offline { padding-block: 12px calc(12px + env(safe-area-inset-bottom));
+                               border-top: 1px solid var(--edge); }
+#offline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+#offline:has(+ #flash:not(:empty)) { padding-bottom: 12px; }
 #flash button { margin-left: 8px; font-weight: 600; text-decoration: underline; }
 /* away line: one quiet sentence at the foot of the header band, until its items are done or a day
    has passed */
@@ -1878,7 +1888,7 @@ h2 span { font-weight: 400; color: var(--ink-2); }
    control, boolean filters as toggle chips, then the result count and the tab's action flush
    right; under them, only when something is on, the active filters as removable chips. */
 .filters { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center;
-           gap: 8px 12px; padding: 8px var(--pad); background: var(--band);
+           gap: 8px 12px; padding: max(8px, env(safe-area-inset-top)) var(--pad) 8px; background: var(--band);
            border-bottom: 1px solid var(--rule); }
 .search { position: relative; flex: 0 1 340px; min-width: 0; }
 .search > svg { position: absolute; left: 11px; top: 50%; translate: 0 -50%; color: var(--ink-2);
@@ -1921,7 +1931,8 @@ h2 span { font-weight: 400; color: var(--ink-2); }
 @media (width <= 640px) {  /* rows: search; scope; "Filters (n)" (opens the toggle chips) and the tally */
   .filters { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
   .search, .seg, .toggles, .act { grid-column: 1 / -1; }
-  .seg button { flex: 1 0 auto; min-height: 36px; }
+  .toggles:first-child { grid-column: 1; }  /* Activity: only a chip and the tally, on one line */
+  .seg button { flex: 1 0 auto; }
   .more { display: inline-flex; justify-self: start; }
   .more ~ .toggles, .more ~ .act, .more ~ .active { order: 1; grid-column: 1 / -1; }
   .more ~ .tally { order: 0; }
@@ -1930,8 +1941,6 @@ h2 span { font-weight: 400; color: var(--ink-2); }
   .filters.open .act { display: block; }
   .active { order: 1; grid-column: 1; }
   .tally { order: 2; grid-column: 2; align-self: center; }
-  .xchip { min-height: 36px; }
-  .active button.link { padding-block: 8px; }
   .older { margin-left: 0; }
 }
 
@@ -2020,12 +2029,18 @@ kbd { padding: 0 5px; border: 1px solid var(--edge); border-radius: 3px; font: 0
   .acts { grid-area: 2 / 2; }
   .acts > .sep:first-child { display: none; }
   .row .body { grid-area: 3 / 1 / auto / -1; }
+  .whoc .src { align-self: stretch; }  /* a long pill is cut at the cell's edge, not past the page */
 }
-@media (width <= 640px) {  /* touch: Open, Follow up and Done are 36px targets */
-  .acts a { display: inline-flex; align-items: center; min-height: 36px; padding-inline: 4px; }
-  .tick { min-height: 36px; }
+@media (width <= 640px) {
+  .at .when { justify-self: end; }
   .keys { display: none; }
 }
+/* html.view: the page behind the gate's "view" mode has no Follow up buttons, so no column for them */
+@media (width > 900px) {
+  html.view { --inset-run: 0px; }
+  html.view .row { grid-template-columns: var(--sender) minmax(0, 1fr) auto; }
+}
+@media (width <= 900px) { html.view .row .who { grid-row: 1 / 3; } }  /* the actions sit under the time */
 
 /* bot replies and follow-up threads: pages, not cards. The head line sits on a full-width band,
    so the start of each one shows when scrolling. */
@@ -2081,6 +2096,34 @@ td:not(:last-child) { white-space: nowrap; }
 th:last-child, td:last-child { width: 100%; overflow-wrap: anywhere; }
 tbody tr { transition: background-color 150ms ease-out; }
 tbody tr:hover { background: var(--wash); }
+@media (width <= 640px) {  /* a row is a stacked record: every cell on its own line behind its label */
+  table, tbody, tr, td { display: block; }
+  thead { display: none; }
+  tr { padding: 10px 0; border-bottom: 1px solid var(--rule); }
+  td, td:not(:last-child) { position: relative; padding: 2px 0 2px 88px; border: 0; white-space: normal; }
+  td::before { content: attr(data-label); position: absolute; left: 0; color: var(--ink-2);
+               font: 0.8125rem/1.8 var(--ui); }
+  td:empty { display: none; }
+}
+
+/* touch: every control is a 44px target, and a field is at least 16px so iOS does not zoom into it.
+   Links inside a running text keep the height of their line. */
+@media (width <= 640px), (pointer: coarse) {
+  button, button.link, button.fu, .seg button, .tog, .more, .xchip, .search .clear, .tick, .panel .opt, summary,
+  input[type=datetime-local], input[type=search], .acts a { min-width: 44px; min-height: 44px; }
+  input, select, textarea { font-size: 1rem; }
+  input[type=checkbox] { width: 20px; height: 20px; }
+  .search input { padding-right: 46px; }
+  summary { padding-block: 11px; }
+  .acts a { display: inline-flex; align-items: center; justify-content: center; }
+  .acts .tick { margin-left: 4px; }
+  .grp button { white-space: nowrap; }
+  .run-head { align-items: center; padding-block: 4px; }
+  /* a session chip keeps its size: the target reaches 12px above and below it */
+  a.chip { position: relative; }
+  a.chip::after { content: ""; position: absolute; inset: -12px 0; }
+  .links { gap: 24px 8px; margin-block: 14px; }
+}
 
 /* loading: skeleton lines in place of the content they stand for */
 .skel { padding: 20px var(--pad); }
@@ -2100,6 +2143,7 @@ tbody tr:hover { background: var(--wash); }
 <body>
 <h1 class="vh">Slack mention watch</h1>
 <header aria-label="Bot status">
+  <p id="remote" class="remote" hidden></p>
   <div id="jobs"><div class="skel" role="status"><span class="vh">Loading bot status…</span><i></i><i></i><i></i></div></div>
   <p id="away" class="awayline small" hidden></p>
 </header>
@@ -2123,7 +2167,7 @@ tbody tr:hover { background: var(--wash); }
   <div class="filters" id="filters-notifications" role="group" aria-label="Filters"></div>
   <pre id="live-out" hidden></pre>
   <div id="mentions"><div class="skel" role="status"><span class="vh">Loading mentions…</span><i></i><i></i><i></i></div></div>
-  <p class="note small keys">Keys: <kbd>j</kbd> <kbd>k</kbd> move between rows, <kbd>x</kbd> marks the row done, <kbd>f</kbd> opens Follow up, <kbd>/</kbd> searches.</p>
+  <p class="note small keys">Keys: <kbd>j</kbd> <kbd>k</kbd> move between rows, <kbd>x</kbd> marks the row done, <span id="key-f"><kbd>f</kbd> opens Follow up, </span><kbd>/</kbd> searches.</p>
 </section>
 
 <section role="tabpanel" id="panel-replies" aria-labelledby="tab-replies" tabindex="0" hidden>
@@ -2145,13 +2189,34 @@ tbody tr:hover { background: var(--wash); }
 <section role="tabpanel" id="panel-reviews" aria-labelledby="tab-reviews" tabindex="0" hidden>
   <div id="reviews"><div class="skel" role="status"><span class="vh">Loading review sessions…</span><i></i><i></i><i></i></div></div>
 </section>
-<p id="flash" role="status" aria-live="polite"></p>
+<div id="foot">
+  <div id="offline" hidden><p id="offline-msg" role="alert"></p><button type="button" id="retry">Try again</button></div>
+  <p id="flash" role="status" aria-live="polite"></p>
+</div>
 
 <script nonce="__NONCE__">
 'use strict';
 // All data reaches the DOM through textContent / text nodes, never as markup.
 const $ = id => document.getElementById(id);
 const csrf = document.querySelector('meta[name=csrf]').content;
+// How the phone gate let this page in: 'view' or 'full'; undefined on the Mac itself. In view mode
+// the controls the gate refuses (Follow up, Pause / Resume) are never built.
+const REMOTE = document.documentElement.dataset.remote, VIEW = REMOTE === 'view';
+if (REMOTE) {
+  const chip = document.createElement('span'), more = document.createElement('span');
+  const allows = VIEW ? 'view and mark done' : 'all actions';
+  chip.className = 'chip';
+  chip.title = 'Remote: ' + allows;
+  more.className = 'vh';
+  more.textContent = ': ' + allows;
+  chip.append('Remote', more);
+  $('remote').append(chip);
+  $('remote').hidden = false;
+}
+if (VIEW) {
+  document.documentElement.classList.add('view');
+  $('key-f').remove();
+}
 const TABS = ['notifications', 'replies', 'followups', 'activity', 'reviews'];
 const OUTCOME = {nothing_new: 'Nothing new', sent: 'Sent', error: 'Error', missed: 'Missed'};
 const TONE = {sent: 't-ok', error: 't-err', missed: 't-ask', nothing_new: 't-mute'};
@@ -2395,11 +2460,34 @@ function stamp(v) {
 }
 const sep = () => el('span', {class: 'sep', 'aria-hidden': 'true'}, ' \u00b7 ');
 const chanPill = ch => pill(ch === 'DM' || ch === 'Group DM' ? 't-info' : 't-accent', ch || '(no source)');
+// --- reach: no answer (a network error, a timeout) or a 502 (the phone gate's answer while the
+// dashboard is down) is an error with .offline set: the line at the bottom says it once for the page.
+// Seconds to wait: calls that run a command on the server get longer than its own limit.
+const WAIT = {live: 150, waiting: 150, control: 150, followup: 45, followups: 45, reviews: 45};
 async function api(path, opts) {
-  const r = await fetch(path, opts);
-  const data = await r.json().catch(() => ({}));
+  let r, text = '';
+  try {
+    r = await fetch(path, {...opts, signal: AbortSignal.timeout((WAIT[/\w+(?=\?|$)/.exec(path)[0]] || 20) * 1000)});
+    text = await r.text();
+  } catch (e) { r = null; }
+  const ok = !!r && r.status !== 502;
+  reached(ok);
+  if (!ok) throw Object.assign(new Error('no answer'), {offline: true});
+  let data = {};
+  try { data = JSON.parse(text); } catch (e) { /* not JSON: the status says what went wrong */ }
   if (!r.ok) throw new Error(data.error || (r.status + ' ' + r.statusText));
   return data;
+}
+// --- end reach
+let offline = false;
+function reached(ok) {
+  if (ok !== offline) return;  // no change
+  offline = !ok;
+  if (ok && $('offline').contains(document.activeElement)) $('panel-' + tab).focus({preventScroll: true});
+  $('offline').hidden = ok;
+  $('offline-msg').textContent = ok ? '' : REMOTE
+    ? 'Cannot reach the Mac. It may be asleep, or Tailscale is off on this phone.'
+    : 'Cannot reach the dashboard. Is it still running?';
 }
 const post = (path, body) => api(path, {method: 'POST', body: JSON.stringify(body || {}),
   headers: {'X-CSRF-Token': csrf, 'Content-Type': 'application/json'}});
@@ -2422,7 +2510,7 @@ function flash(msg, bad, undo) {
 function paint(id, key, build) {
   if (shown[id] === key) return;
   shown[id] = key;
-  $(id).replaceChildren(...[].concat(build()));
+  $(id).replaceChildren(...[].concat(build()).filter(k => k !== null));  // a null child would print "null"
   fit();
 }
 // The text above the cut of a clamped box and whether the cut falls between two blocks, measured
@@ -2465,6 +2553,10 @@ function fit() {
   boxes.forEach((t, i) => t.classList.toggle('dots', dots[i]));
 }
 function fail(id, what, e) {
+  if (e.offline) {  // what is loaded stays readable; what never loaded stops looking busy
+    if ($(id).querySelector('.skel')) $(id).replaceChildren(empty('Not loaded yet.'));
+    return fit();  // a tab opened just now: its "Show more" buttons still need measuring
+  }
   shown[id] = null;
   $(id).replaceChildren(el('p', {class: 'note err', role: 'alert'},
     'Could not load ' + what + ': ' + e.message));
@@ -2474,8 +2566,9 @@ const empty = text => el('p', {class: 'note'}, text);
 // said: what the number counts ("3 asks not done in the last 7 days"), as the tooltip and, for a
 // screen reader, as part of the tab's name.
 function count(name, n, tone, said) {
-  const c = $('count-' + name);
+  const c = $('count-' + name), was = c.textContent;
   c.textContent = n ? Number(n).toLocaleString() : '';
+  if (c.textContent !== was) centreTab();
   c.className = 'count num ' + (tone || '');
   c.title = n ? said : '';
   $('said-' + name).textContent = n ? said : '';
@@ -2537,7 +2630,7 @@ function jobRow(j) {
   const wait = since ? el('button', {type: 'button'}, 'What\u2019s waiting?') : null;  // asks Slack: click only
   if (wait) wait.addEventListener('click', () => fetchWaiting(j, wait));
   // the date sits next to the button that reads it, as one group
-  const actions = el('div', {class: 'actions'},
+  const actions = VIEW ? wait && el('div', {class: 'actions'}, wait) : el('div', {class: 'actions'},
     paused ? btn('Resume now', 'resume', null, 'primary') : btn('Pause', 'pause', null, 'primary'),
     wait, resume ? btn('Cancel scheduled resume', 'cancel_resume') : null,
     el('span', {class: 'grp'}, until, btn('Pause until', 'pause_until', () => until.value)));
@@ -2625,7 +2718,9 @@ async function loadStatus(force) {
         + plural(r.sessions_deleted, 'session') + ' and ' + plural(r.followups_deleted, 'follow-up') + ' deleted');
   } catch (e) {
     fail('jobs', 'bot status', e);
-    $('updated').textContent = 'Page refresh failed ' + HM.format(new Date());
+    // unreachable: "Page refreshed 09:12" stays, it says how old the page is
+    if (!e.offline) $('updated').textContent = 'Page refresh failed ' + HM.format(new Date());
+    else if (!shown.jobs) $('updated').textContent = '';
   }
   tick();
 }
@@ -2850,9 +2945,9 @@ function controls(id, items, label, okMsg, target) {
   const cb = el('input', {type: 'checkbox', id: 'cb-' + id, 'aria-label': 'Done: ' + label});
   cb.checked = isDone(items);  // a collapsed group ("sent twice") toggles every key in it
   cb.addEventListener('change', () => saveTriage(keys, {done: cb.checked}, okMsg[+cb.checked]));
-  const more = el('button', {type: 'button', class: isFollow(items) ? 'fu on' : 'fu', id: 'fu-' + id,
+  const more = VIEW ? null : el('button', {type: 'button', class: isFollow(items) ? 'fu on' : 'fu', id: 'fu-' + id,
     'aria-expanded': String(open)}, 'Follow up');
-  more.addEventListener('click', () => {
+  if (more) more.addEventListener('click', () => {
     if (open) openPanels.delete(id); else openPanels.add(id);
     repaint();
     $(open ? 'fu-' + id : 'ta-' + id).focus();
@@ -3202,7 +3297,8 @@ function paintFollowups() {
   result('followups', list.length, threads.length);
   keepFocus('followups', () => paint('followups', JSON.stringify([all, note, f, SCOPE, midnight(), agent, asker, [...openPanels], [...busy]]),
     () => [note ? el('p', {class: 'note err', role: 'status'}, note) : null, ...(list.length ? list.map(t => fuThread(t, byId))
-      : [noMatch('followups', 'No follow-ups ' + inScope('followups') + '. "Follow up" on a notification or a bot reply starts one.')])].filter(Boolean)));
+      : [noMatch('followups', 'No follow-ups ' + inScope('followups') + '.'
+        + (VIEW ? '' : ' "Follow up" on a notification or a bot reply starts one.'))])].filter(Boolean)));
 }
 async function loadFollowups(force) {
   // the timed refresh never rebuilds a list under a follow-up being typed
@@ -3237,11 +3333,11 @@ async function loadActivity() {
         const note = statusNote(i), parts = [i.error ? el('span', {class: 'err'}, String(i.error)) : null,
           note ? el('span', {class: 'quiet'}, note) : null,
           i.away ? el('span', {class: 'quiet num'}, 'away ' + win(i.away)) : null].filter(Boolean);
-        return el('tr', null, el('td', {class: 'num'}, when(i.claimed_at)),
-          el('td', {class: 'num'}, when(i.finished_at)),
-          el('td', null, chip(TONE[i.outcome] || 't-mute', OUTCOME[i.outcome] || String(i.outcome)),
+        return el('tr', null, el('td', {class: 'num', 'data-label': 'Claimed'}, when(i.claimed_at)),
+          el('td', {class: 'num', 'data-label': 'Finished'}, when(i.finished_at)),
+          el('td', {'data-label': 'Outcome'}, chip(TONE[i.outcome] || 't-mute', OUTCOME[i.outcome] || String(i.outcome)),
             i.away ? ' ' : null, i.away ? chip('t-ask', 'Catch-up') : null),
-          el('td', null, ...parts.flatMap((p, k) => k ? [sep(), p] : [p])));
+          el('td', {'data-label': 'Detail'}, ...parts.flatMap((p, k) => k ? [sep(), p] : [p])));
       };
       return el('div', {class: 'scroll'}, el('table', null,
         el('thead', null, el('tr', null, ...['Claimed', 'Finished', 'Outcome', 'Detail'].map(
@@ -3266,7 +3362,7 @@ async function loadReviews() {
       return el('div', {class: 'scroll'}, el('table', null,
         el('thead', null, el('tr', null, ...cols.map(c => el('th', {scope: 'col'}, c)))),
         el('tbody', null, ...d.rows.map(r => el('tr', null, ...cols.map(
-          c => el('td', {class: c === 'RESUME' || c === 'SESSION' ? 'mono' : ''}, String(r[c] ?? ''))))))));
+          c => el('td', {class: c === 'RESUME' || c === 'SESSION' ? 'mono' : '', 'data-label': c}, String(r[c] ?? ''))))))));
     });
   } catch (e) { fail('reviews', 'review sessions', e); }
 }
@@ -3274,6 +3370,10 @@ async function loadReviews() {
 // --- tabs (state in the URL hash, arrow keys move between them)
 const LOAD = {notifications: loadMentions, replies: loadReplies, followups: loadFollowups, activity: loadActivity,
   reviews: loadReviews};
+function centreTab() {  // on a phone the strip scrolls sideways: keep the open tab in view
+  const on = $('tab-' + tab), strip = on.parentNode;
+  strip.scrollLeft = on.offsetLeft - strip.offsetLeft - (strip.clientWidth - on.offsetWidth) / 2;
+}
 function show(name, focus, force) {
   tab = TABS.includes(name) ? name : 'notifications';
   for (const t of TABS) {
@@ -3283,6 +3383,7 @@ function show(name, focus, force) {
     $('panel-' + t).hidden = !on;
   }
   if (focus) $('tab-' + tab).focus();
+  centreTab();
   if (location.hash !== '#' + tab) history.replaceState(null, '', '#' + tab);
   saveFilters();
   shown.mentions = shown.replies = shown.followups = null;  // redraw: a draft typed on another tab shows here too
@@ -3480,7 +3581,7 @@ addEventListener('keydown', e => {
 // row, f opens its follow-up panel. Never while a field has the caret.
 const rowsOf = () => [...$('mentions').querySelectorAll('.row')].filter(r => r.offsetParent);
 addEventListener('keydown', e => {
-  if (tab !== 'notifications' || e.ctrlKey || e.metaKey || e.altKey || !['j', 'k', 'x', 'f'].includes(e.key)
+  if (tab !== 'notifications' || e.ctrlKey || e.metaKey || e.altKey || !(VIEW ? 'jkx' : 'jkxf').split('').includes(e.key)
       || e.target.closest('input:not([type=checkbox]), textarea, select, [contenteditable]')) return;
   const rows = rowsOf(), cur = document.activeElement.closest('#mentions .row'), i = rows.indexOf(cur);
   if (e.key === 'j' || e.key === 'k') {
@@ -3501,9 +3602,22 @@ addEventListener('resize', fit);
 loadStatus();
 route(saved.tab);  // the hash wins; filters are already applied
 for (const t of TABS) if (t !== tab) LOAD[t]();  // once, for the tab counts
-setInterval(() => { loadStatus(); LOAD[tab](); if (tab !== 'followups') loadFollowups(); }, 30000);  // never the live fetch
+const loadAll = () => Promise.all([loadStatus(), ...TABS.map(t => LOAD[t]())]);
+$('retry').addEventListener('click', async () => {
+  const b = $('retry');
+  if (b.getAttribute('aria-busy')) return;
+  b.setAttribute('aria-busy', 'true');
+  b.textContent = 'Trying\u2026';
+  await loadAll();
+  b.removeAttribute('aria-busy');
+  b.textContent = 'Try again';
+});
+setInterval(() => {  // never the live fetch
+  if (offline) return loadAll();  // back again: every tab catches up, also one that never loaded
+  loadStatus(); LOAD[tab](); if (tab !== 'followups') loadFollowups();
+}, 30000);
 // ponytail: auto threads are left out, a session can run for an hour; the 30 s refresh shows its end
-setInterval(() => { if (followData && followData.items.some(f => f.running && f.mode !== 'auto')) loadFollowups(); }, 3000);
+setInterval(() => { if (!offline && followData && followData.items.some(f => f.running && f.mode !== 'auto')) loadFollowups(); }, 3000);
 </script>
 </body>
 </html>
