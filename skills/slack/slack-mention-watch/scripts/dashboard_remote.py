@@ -226,7 +226,7 @@ def settings():
     """{port, users, actions, hours} from the environment / .env; a bad value refuses to start."""
     port = cfg("SLACK_DASHBOARD_REMOTE_PORT") or "443"
     if not port.isdigit() or not 0 < int(port) < 65536:
-        raise Refuse("SLACK_DASHBOARD_REMOTE_PORT must be a port number (443, 8443 or 10000).")
+        raise Refuse("SLACK_DASHBOARD_REMOTE_PORT must be a port number, for example 8443.")
     users = [u.strip() for u in (cfg("SLACK_DASHBOARD_REMOTE_USERS") or "").split(",") if u.strip()]
     if any(not re.fullmatch(r"[^\s*?@]+@[^\s*?@]+", u) for u in users):
         raise Refuse("SLACK_DASHBOARD_REMOTE_USERS must be exact logins like ann@example.com, "
@@ -360,7 +360,7 @@ def check_free(conf, port):
                      "to 8443, then run this again.")
     if port_taken(conf, port):
         raise Refuse(f"Tailscale already serves something on HTTPS port {port}; it is left as "
-                     "it is. Set SLACK_DASHBOARD_REMOTE_PORT to 8443 (or 10000), then run this "
+                     "it is. Set SLACK_DASHBOARD_REMOTE_PORT to another port such as 8443, then run this "
                      "again.")
 
 

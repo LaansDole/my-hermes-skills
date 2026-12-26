@@ -921,7 +921,7 @@ with "Try again"; what was already loaded stays readable.
 | `ERROR: Tailscale is stopped` / `signed out` | Tailscale is off on the Mac | Open the Tailscale app, connect or sign in, run `remote start` again. |
 | `ERROR: HTTPS certificates are off` / `no Tailscale DNS name` | MagicDNS or HTTPS Certificates is off for the tailnet | Turn both on in the admin console, DNS page. |
 | `ERROR: This Mac is a tagged Tailscale device` | Tagged devices send no user login, so the gate could not tell who asks | Remove the tags from the Mac in the admin console. |
-| `ERROR: Tailscale already serves something on HTTPS port 443` | Another `tailscale serve` uses the port; it is left as it is | Set `SLACK_DASHBOARD_REMOTE_PORT=8443` (or `10000`); the URL then ends in `:8443`. |
+| `ERROR: Tailscale already serves something on HTTPS port 443` | Another `tailscale serve` uses the port; it is left as it is | Set `SLACK_DASHBOARD_REMOTE_PORT=8443`; the URL then ends in `:8443`. |
 | `ERROR: Tailscale Funnel (public internet) is on` | Funnel is on for the port | Turn Funnel off yourself, or use another `SLACK_DASHBOARD_REMOTE_PORT`. |
 | Phone: the page does not load, or "Cannot reach the Mac" | The Mac sleeps, or Tailscale is off on the phone | Wake the Mac; switch Tailscale on in the phone app; tap "Try again". |
 | Phone: the address is not found although Tailscale is installed | Another VPN is active on the phone. A phone runs one VPN at a time, so the other one switched Tailscale off | Disconnect the other VPN and switch Tailscale on. |
@@ -1028,7 +1028,7 @@ Settings come from the process env, then `~/.hermes/.env` directly.
 | `SLACK_DASHBOARD_RETENTION_DAYS` | `14`; days of notifications, bot replies and follow-ups the dashboard shows and keeps (older cron sessions of watched jobs are pruned through `hermes sessions prune`); `0` = off |
 | `SLACK_DASHBOARD_REMOTE_ACTIONS` | unset -> remote access is view + Done; `1` = also follow-ups and Pause / Resume |
 | `SLACK_DASHBOARD_REMOTE_USERS` | empty; more Tailscale logins allowed to use remote access, comma separated, exact addresses, no wildcards (the Mac's own login is always allowed) |
-| `SLACK_DASHBOARD_REMOTE_PORT` | `443`; HTTPS port of the share (Tailscale Serve accepts 443, 8443 and 10000) |
+| `SLACK_DASHBOARD_REMOTE_PORT` | `443`; HTTPS port of the share; any other port shows in the URL |
 | `SLACK_DASHBOARD_REMOTE_HOURS` | unset -> remote access runs until stopped; a number = hours after which it stops by itself |
 | `SLACK_DASHBOARD_TAILSCALE_BIN` | `tailscale` on PATH, else `/Applications/Tailscale.app/Contents/MacOS/Tailscale` |
 
