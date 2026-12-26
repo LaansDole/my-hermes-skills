@@ -428,8 +428,10 @@ if len(a) == 3 and a[0] == "serve" and a[1].startswith("--https=") and a[2].star
 sys.stderr.write("fake tailscale: unexpected " + repr(a) + "\n")
 sys.exit(64)
 '''
-FAKE_CAFFEINATE = ("#!" + sys.executable + "\nimport json, sys, time\n"
-                   "open(%r, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\ntime.sleep(60)\n")
+FAKE_CAFFEINATE = ("#!" + sys.executable + "\nimport json, os, sys, time\n"
+                   "open(%r, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                   "while True:  # like -w: until the watched pid is gone\n"
+                   "    os.kill(int(sys.argv[-1]), 0)\n    time.sleep(0.2)\n")
 
 
 def status_json(**self_fields):
@@ -633,11 +635,13 @@ class LifecycleTest(FakeTailscale, unittest.TestCase):
         return p
 
     def up(self, p):
-        """Wait until the gate wrote its state file; returns it."""
+        """Wait until the gate says it shares (a url in its state file); returns the state."""
         for _ in range(200):
             if self.state.exists():
                 try:
-                    return json.loads(self.state.read_text())
+                    st = json.loads(self.state.read_text())
+                    if "url" in st:
+                        return st
                 except ValueError:
                     pass
             if p.poll() is not None:
@@ -793,6 +797,38 @@ class LifecycleTest(FakeTailscale, unittest.TestCase):
         self.assertFalse(self.state.exists())
         child = [c for c in self.ts_calls() if c[0] == "serve" and c[1] != "status"]
         self.assertEqual(len(child), 1)
+
+    def test_gate_killed_while_starting_leaves_a_findable_child(self):
+        """The child's pid is on file before the mapping shows: `remote stop` can still end it."""
+        self.world(no_mapping=True)
+        p = self.gate(map_wait=30)
+        for _ in range(200):
+            try:
+                st = json.loads(self.state.read_text())
+                break
+            except (OSError, ValueError):
+                time.sleep(0.05)
+        self.assertNotIn("url", st)  # not sharing yet
+        p.kill()
+        p.wait()
+        os.kill(st["child_pid"], 0)  # the tailscale child outlived the gate
+        ctl = SCRIPT.with_name("dashboard_ctl.py")
+        r = subprocess.run([sys.executable, str(ctl), "remote", "status"], env=self.env,
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("left behind", r.stdout)
+        r = subprocess.run([sys.executable, str(ctl), "remote", "stop"], env=self.env,
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stdout.strip(), "remote access stopped")
+        for _ in range(50):
+            try:
+                os.kill(st["child_pid"], 0)
+            except OSError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("the tailscale child is still running")
+        self.assertFalse(self.state.exists())
 
     def test_preflight_refusals_start_nothing(self):
         for change, word in (({"status": {**status_json(), "BackendState": "Stopped"}}, "stopped"),

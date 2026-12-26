@@ -123,12 +123,8 @@ def stop(port):
     remote_stop(quiet=True)
     st = load()
     pid = st.get("pid")
-    if isinstance(pid, int) and pid_alive(pid):
-        os.kill(pid, signal.SIGTERM)
-        for _ in range(30):
-            if not pid_alive(pid):
-                break
-            time.sleep(0.1)
+    if _is(pid, "dashboard.py"):
+        _end(pid, lambda: pid_alive(pid), 3)
         try:
             os.remove(STATE)
         except OSError:
@@ -146,7 +142,8 @@ def stop(port):
 # --- remote access: the Tailscale gate (dashboard_remote.py) -----------------------------------
 
 def _is(pid, *words):
-    """The pid is alive and its command line holds every word: a recycled pid is never signalled."""
+    """The pid is alive and each word ends one argument of its command line (a script path, an
+    exact flag): a recycled pid is never signalled."""
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
         return False
     try:
@@ -154,27 +151,31 @@ def _is(pid, *words):
                            text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return False
-    return r.returncode == 0 and all(w in r.stdout for w in words)
+    args = r.stdout.split()
+    return r.returncode == 0 and all(any(a.endswith(w) for a in args) for w in words)
 
 
 def _gate(st):
-    return _is(st.get("pid"), "dashboard_remote.py")
+    return _is(st.get("pid"), "/dashboard_remote.py")
 
 
 def _serve_child(st):
     """The gate's `tailscale serve` child, alive: it can outlive a SIGKILLed gate."""
-    return _is(st.get("child_pid"), " serve ", f"--https={st.get('https_port')}",
+    return _is(st.get("child_pid"), "serve", f"--https={st.get('https_port')}",
                f"http://127.0.0.1:{st.get('gate_port')}")
 
 
 def _end(pid, alive, seconds):
-    os.kill(pid, signal.SIGTERM)
-    for _ in range(seconds * 10):
-        if not alive():
-            return
-        time.sleep(0.1)
-    if alive():
+    """SIGTERM, then SIGKILL if it is still there; a pid that just went away is fine."""
+    try:
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(seconds * 10):
+            if not alive():
+                return
+            time.sleep(0.1)
         os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
 
 
 def _mode(st):
@@ -184,7 +185,7 @@ def _mode(st):
 
 def remote_start(port):
     st = load(REMOTE_STATE)
-    if _gate(st):
+    if _gate(st) and st.get("url"):
         print(f"remote access already on: {st.get('url')}\nMode: {_mode(st)}")
         return 0
     remote_stop(quiet=True)  # a tailscale child left behind by a killed gate
@@ -200,7 +201,7 @@ def remote_start(port):
         os.close(out)
     for _ in range(REMOTE_WAIT * 10):
         st = load(REMOTE_STATE)
-        if st.get("pid") == p.pid:
+        if st.get("pid") == p.pid and st.get("url"):  # the gate writes the url once it shares
             print(f"remote access on: {st.get('url')}\nMode: {_mode(st)}\n"
                   "Open it on a phone that is signed in to your tailnet with Tailscale on.\n"
                   "Stop: dashboard_ctl.py remote stop")
@@ -218,7 +219,7 @@ def remote_start(port):
 
 def remote_status():
     st = load(REMOTE_STATE)
-    if _gate(st):
+    if _gate(st) and st.get("url"):
         print(f"remote access on: {st.get('url')} (since {st.get('started')})\nMode: {_mode(st)}")
         return 0
     print("remote access off" + ("; a tailscale serve child was left behind, run: "

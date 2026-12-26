@@ -415,6 +415,10 @@ def run(cli, dns, logins, conf, upstream):
     try:
         child = subprocess.Popen([cli, "serve", f"--https={port}", f"http://127.0.0.1:{gate_port}"],
                                  stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+        # the child's pid first: `remote stop` can then find it even if we are killed right now
+        state = {"pid": os.getpid(), "child_pid": child.pid, "https_port": port,
+                 "gate_port": gate_port, "upstream_port": upstream}
+        _write_state(state)
         deadline = time.monotonic() + MAP_WAIT
         while True:  # success only once the config shows our mapping and no Funnel
             if stop.wait(0.2):
@@ -444,8 +448,7 @@ def run(cli, dns, logins, conf, upstream):
                              "Check `tailscale serve status`, then run this again.")
         url = gate.origin
         mode = "full" if conf["actions"] else "view"
-        _write_state({"pid": os.getpid(), "child_pid": child.pid, "url": url, "mode": mode,
-                      "https_port": port, "gate_port": gate_port, "upstream_port": upstream,
+        _write_state({**state, "url": url, "mode": mode,  # a url in the file = sharing is on
                       "started": time.strftime("%Y-%m-%d %H:%M:%S")})
         audit.write("start", mode=mode, https_port=port, upstream_port=upstream,
                     hours=conf["hours"] or "none")
