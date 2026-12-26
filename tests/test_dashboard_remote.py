@@ -378,6 +378,7 @@ class AuditTest(GateBase):
 # its mapping to the serve config (under Foreground, or at the top with "flat") and takes only
 # that mapping away on SIGTERM / SIGINT ("slow_bye": after that many seconds). With "mac_app" it
 # is the binary inside Tailscale.app: the CLI only with TAILSCALE_BE_CLI or signs of a shell.
+# "slow_status": `status --json` takes that many seconds.
 FAKE_TS = "#!" + sys.executable + r'''
 import json, os, signal, sys, time
 D = %r
@@ -397,6 +398,7 @@ if w.get("mac_app") and not {"TAILSCALE_BE_CLI", "SHLVL", "TERM", "TERM_PROGRAM"
     sys.stderr.write("The Tailscale GUI failed to start\n")
     sys.exit(1)
 if a == ["status", "--json"]:
+    time.sleep(w.get("slow_status", 0))
     sys.stdout.write(w["status"] if isinstance(w["status"], str) else json.dumps(w["status"]))
     sys.exit(w.get("status_exit", 0))
 if a == ["serve", "status", "--json"]:

@@ -10,11 +10,12 @@ once, the server keeps running after the caller exits. Idempotent: a running das
 
 Remote access from a phone over Tailscale Serve (tailnet only, see dashboard_remote.py):
 
-    dashboard_ctl.py remote start [--port 8090]
+    dashboard_ctl.py remote start [--port N]     (default: the running dashboard, else 8090)
     dashboard_ctl.py remote status
     dashboard_ctl.py remote stop
 """
 import argparse
+import fcntl
 import json
 import os
 import signal
@@ -33,7 +34,9 @@ STATE = os.path.join(HOME, "scripts", ".slack-dashboard.json")
 LOG = os.path.join(HOME, "logs", "slack-dashboard.log")
 REMOTE_STATE = os.path.join(HOME, "scripts", ".slack-dashboard-remote.json")  # written by the gate
 REMOTE_OUT = os.path.join(HOME, "logs", "slack-dashboard-remote.out")  # the gate's start-up words
-REMOTE_WAIT = 20  # seconds; a Hermes quick command is killed after 30
+# Seconds; a Hermes quick command is killed after 30. LOCK_WAIT: for another command to finish.
+# REMOTE_WAIT: all of `remote start`, that wait included; ending a gate that hangs comes on top.
+LOCK_WAIT, REMOTE_WAIT = 10, 22
 
 
 def listening(port):
@@ -196,13 +199,43 @@ def _mode(st):
             else "view + Done (follow-ups and pause / resume stay on the Mac)")
 
 
-def remote_start(port):
+def _one_at_a_time(fn):
+    """Run fn alone: two starts, or a stop during a start, would lose track of a gate. The kernel
+    drops the lock with this process, and the processes started here do not inherit it."""
+    os.makedirs(os.path.dirname(REMOTE_STATE), exist_ok=True)
+    fd = os.open(REMOTE_STATE + ".lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    until = time.monotonic() + LOCK_WAIT
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    print("ERROR: another `remote start`, `remote stop` or `stop` is still working "
+                          f"after {LOCK_WAIT} s. This command did nothing, so remote access may be "
+                          "on. Wait a few seconds, then run it again.")
+                    return 1
+                time.sleep(0.1)
+        return fn()
+    finally:
+        os.close(fd)
+
+
+def remote_start(port, until):
+    """port: None = the dashboard on record if it answers, else 8090. until: when to give up."""
     st = load(REMOTE_STATE)
     if _gate(st) and st.get("url"):
+        if start(st.get("upstream_port"), False, quiet=True):  # it may have crashed since
+            return 1
         print(f"remote access already on: {st.get('url')}\nMode: {_mode(st)}")
         return 0
     if remote_stop(quiet=True):  # a tailscale child left behind by a killed gate
         return 1
+    if port is None:
+        port = load().get("port")
+        if not is_dashboard(port):
+            port = 8090
     if start(port, False, quiet=True):
         return 1
     os.makedirs(os.path.dirname(REMOTE_OUT), exist_ok=True)
@@ -213,7 +246,7 @@ def remote_start(port):
                              start_new_session=True, close_fds=True)
     finally:
         os.close(out)
-    for _ in range(REMOTE_WAIT * 10):
+    while time.monotonic() < until:
         st = load(REMOTE_STATE)
         if st.get("pid") == p.pid and st.get("url"):  # the gate writes the url once it shares
             print(f"remote access on: {st.get('url')}\nMode: {_mode(st)}\n"
@@ -270,14 +303,16 @@ def main(argv=None):
     ap.add_argument("action", nargs="?", default="start", choices=["start", "status", "stop", "remote"])
     ap.add_argument("sub", nargs="?", default="status", choices=["start", "status", "stop"],
                     help="with `remote`: phone access over Tailscale Serve")
-    ap.add_argument("--port", type=int, default=8090)
+    ap.add_argument("--port", type=int, help="default 8090; `remote start`: the running dashboard's")
     ap.add_argument("--open", action="store_true", help="also open the page in the browser")
     a = ap.parse_args(argv)
     if a.action == "remote":
-        return {"start": lambda: remote_start(a.port), "status": remote_status,
-                "stop": remote_stop}[a.sub]()
-    return {"start": lambda: start(a.port, a.open), "status": lambda: status(a.port),
-            "stop": lambda: stop(a.port)}[a.action]()
+        until = time.monotonic() + REMOTE_WAIT
+        return {"start": lambda: _one_at_a_time(lambda: remote_start(a.port, until)),
+                "status": remote_status, "stop": lambda: _one_at_a_time(remote_stop)}[a.sub]()
+    port = 8090 if a.port is None else a.port
+    return {"start": lambda: start(port, a.open), "status": lambda: status(port),
+            "stop": lambda: _one_at_a_time(lambda: stop(port))}[a.action]()
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ Run:  python3 -m unittest -v tests.test_dashboard_ctl
 """
 
 import contextlib
+import fcntl
 import http.client
 import importlib.util
 import io
@@ -124,6 +125,34 @@ class RemoteCtlTest(tr.FakeTailscale, unittest.TestCase):
         with mock.patch.dict(os.environ, {"HERMES_HOME": str(self.home)}):
             spec.loader.exec_module(module)
         return module
+
+    def popen_ctl(self, *args):
+        p = subprocess.Popen([sys.executable, str(CTL), *args, "--port", self.port], env=self.env,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(lambda: (p.poll() is None and p.kill(), p.wait(), p.stdout.close()))
+        return p
+
+    def starting(self):
+        """`remote start` in the background, caught in its preflight: not sharing yet."""
+        self.world(slow_status=1.5)
+        p = self.popen_ctl("remote", "start")
+        for _ in range(200):
+            if self.ts_calls():
+                return p
+            time.sleep(0.05)
+        self.fail("the gate never asked tailscale")
+
+    def through_the_gate(self, path="/"):
+        c = http.client.HTTPConnection(
+            "127.0.0.1", json.loads(self.state.read_text())["gate_port"], timeout=10)
+        c.request("GET", path, headers={"Host": tr.NAME, "Tailscale-User-Login": tr.LOGIN})
+        status = c.getresponse().status
+        c.close()
+        return status
+
+    def dashboard(self):
+        """{pid, port} of the dashboard on record."""
+        return json.loads((self.home / "scripts" / ".slack-dashboard.json").read_text())
 
     def test_remote_lifecycle(self):
         r = self.ctl("remote", "status")
@@ -278,6 +307,75 @@ class RemoteCtlTest(tr.FakeTailscale, unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "remote access stopped"))
         self.assertIsNotNone(left.wait(5))
         self.assertFalse(self.state.exists())
+
+    def test_stop_during_a_start_ends_with_sharing_off(self):
+        p = self.starting()
+        r = self.ctl("remote", "stop")
+        out = p.communicate(timeout=40)[0]
+        self.assertEqual(p.returncode, 0, out)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "remote access stopped"))
+        self.assertEqual((self.serves(), self.mappings(), self.state.exists()), ([], [], False))
+
+    def test_start_during_a_start_shares_once(self):
+        p = self.starting()
+        r = self.ctl("remote", "start")
+        out = p.communicate(timeout=40)[0]
+        self.assertEqual((p.returncode, r.returncode), (0, 0), out + r.stdout)
+        self.assertIn("remote access on: " + tr.ORIGIN, out)
+        self.assertIn("already on: " + tr.ORIGIN, r.stdout)
+        self.assertEqual(len([c for c in self.ts_calls() if c[0] == "serve" and c[1] != "status"]), 1)
+        self.assertEqual(self.ctl("remote", "stop").stdout.strip(), "remote access stopped")
+        self.assertEqual((self.serves(), self.mappings()), ([], []))
+
+    def test_waiting_for_another_command_is_bounded(self):
+        """Hermes kills a quick command after 30 s without an answer to the user."""
+        self.state.parent.mkdir(parents=True)
+        with open(f"{self.state}.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            t = time.time()
+            for p in [self.popen_ctl(*a) for a in (("remote", "start"), ("remote", "stop"), ("stop",))]:
+                out = p.communicate(timeout=40)[0]
+                self.assertEqual(p.returncode, 1, out)
+                self.assertIn("ERROR: another", out)
+                self.assertIn("run it again", out)
+                self.assertNotIn("remote access off", out)
+            self.assertLess(time.time() - t, 20)  # and leaves time for the work after the wait
+            self.assertEqual(self.ts_calls(), [])  # nothing was started
+        self.assertEqual(self.ctl("remote", "stop").stdout.strip(), "remote access off")
+
+    def test_detached_children_do_not_hold_the_lock(self):
+        self.assertEqual(self.ctl("remote", "start").returncode, 0)
+        with open(f"{self.state}.lock") as lock:  # the gate, serve and the dashboard run on
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertEqual(self.through_the_gate(), 200)
+        self.assertEqual(stat.S_IMODE(os.stat(f"{self.state}.lock").st_mode), 0o600)
+
+    def test_start_brings_back_a_crashed_dashboard(self):
+        self.assertEqual(self.ctl("remote", "start").returncode, 0)
+        gate, dead = json.loads(self.state.read_text())["pid"], self.dashboard()["pid"]
+        os.kill(dead, signal.SIGKILL)
+        self.assertTrue(self.gone(dead))
+        self.assertEqual(self.through_the_gate(), 502)
+        r = self.ctl("remote", "start")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("already on: " + tr.ORIGIN, r.stdout)
+        self.assertEqual(self.through_the_gate(), 200)
+        self.assertEqual(json.loads(self.state.read_text())["pid"], gate)  # sharing went on
+
+    def test_start_without_a_port_uses_the_running_dashboard(self):
+        self.assertEqual(self.ctl("start").returncode, 0)
+        first = self.dashboard()
+        self.addCleanup(lambda: self.gone(first["pid"]) or os.kill(first["pid"], signal.SIGKILL))
+        # the documented command, with another free port as the default instead of the real 8090
+        default = str(free_port())
+        r = subprocess.run([sys.executable, "-c", "import sys\n__file__ = %r\nexec(compile(open(__file__)"
+                            ".read().replace('8090', %r), __file__, 'exec'))" % (str(CTL), default),
+                            "remote", "start"], env=self.env, capture_output=True, text=True, timeout=40)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(self.state.read_text())["upstream_port"], int(self.port))
+        self.assertEqual(self.dashboard(), first)  # no second one
+        with socket.socket() as s:
+            self.assertNotEqual(s.connect_ex(("127.0.0.1", int(default))), 0)
 
     def test_plain_stop_also_stops_remote(self):
         self.assertEqual(self.ctl("remote", "start").returncode, 0)
