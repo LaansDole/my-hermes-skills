@@ -43,7 +43,7 @@
     },
     {
       "name": "demo-runbook",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "description": "Use when asked for a runbook demo. Real runs, video, Pages.",
       "category": "Coding Workflow",
       "path": "skills/productivity/demo-runbook",
@@ -237,7 +237,7 @@
         },
         {
           "name": "demo-runbook",
-          "version": "0.1.0",
+          "version": "0.2.0",
           "description": "Use when asked for a runbook demo. Real runs, video, Pages.",
           "category": "Coding Workflow",
           "path": "skills/productivity/demo-runbook",
