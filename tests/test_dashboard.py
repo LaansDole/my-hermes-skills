@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import sqlite3
 import stat
 import subprocess
@@ -458,6 +459,20 @@ class HttpBase(Base):
         return self.req("POST", path, body, **headers)
 
 
+def burst(test, srv):
+    """100 connections at once to a server that has not accepted any yet: all must get a place."""
+    held = []
+    try:
+        for i in range(100):
+            try:
+                held.append(socket.create_connection(srv.server_address, timeout=2))
+            except OSError as e:
+                test.fail(f"connection {i + 1} of 100: {e!r}")
+    finally:
+        for s in held:
+            s.close()
+
+
 class HttpTest(HttpBase):
     def test_page_and_api(self):
         code, ctype, page = self.req("GET", "/")
@@ -494,6 +509,22 @@ class HttpTest(HttpBase):
         self.assertEqual(self.post(body, Origin=f"http://127.0.0.1:{self.port + 1}")[0], 403)
         self.assertEqual(self.req("POST", "/api/live?hours=1")[0], 403)
         self.assertEqual(self.calls(), [])
+
+    def test_other_sites_cannot_call_the_api(self):
+        with mock.patch.object(dash.subprocess, "run") as run:
+            for site in ("cross-site", "same-site"):
+                for path in ("status", "replies", "mentions", "activity", "reviews", "followups"):
+                    self.assertEqual(self.req("GET", "/api/" + path, Sec_Fetch_Site=site)[0], 403, path)
+                self.assertEqual(self.post(None, path="/api/live?hours=1", Sec_Fetch_Site=site)[0], 403)
+            self.assertEqual(run.call_count, 0)  # /api/reviews runs the review session table
+        self.assertEqual(self.req("GET", "/", Sec_Fetch_Site="cross-site")[0], 200)  # a link to the page
+        for own in ({"Sec_Fetch_Site": "same-origin"}, {"Sec_Fetch_Site": "none"}, {}):
+            self.assertEqual(self.req("GET", "/api/status", **own)[0], 200, own)
+
+    def test_burst_of_connections_is_not_refused(self):
+        srv = dash.make_server(0)
+        self.addCleanup(srv.server_close)
+        burst(self, srv)
 
     def test_control(self):
         self.assertEqual(self.post({"job": "zzz000", "action": "pause"})[0], 400)

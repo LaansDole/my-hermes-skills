@@ -6,14 +6,18 @@ CLI is a fake script in a temp dir.
 Run:  python3 -m unittest -v tests.test_dashboard_remote
 """
 
+import contextlib
 import http.client
 import importlib.util
+import io
 import json
 import os
+import queue
 import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -188,6 +192,77 @@ class OriginTest(GateBase):
         self.assertFalse(self.store.exists())  # the dashboard checked the forwarded token
         status, _, body = self.rq("POST", "/api/triage", self.BODY)
         self.assertEqual((status, json.loads(body)["triage"]["done"]), (200, True))
+
+
+class CrossSiteTest(GateBase):
+    """Browsers name the site a request comes from in Sec-Fetch-Site; other clients send none."""
+
+    def test_other_sites_cannot_call_the_api(self):
+        for site in ("cross-site", "same-site", "", ["same-origin", "cross-site"]):
+            for method, path in ROUTES:
+                if path == "/":
+                    continue
+                with self.subTest(site=site, path=path):
+                    status, _, body = self.rq(method, path, {"key": td.P1, "done": True}
+                                              if method == "POST" else None,
+                                              extra=[("Sec-Fetch-Site", site)])
+                    self.assertEqual((status, json.loads(body)), (403, {"error": "forbidden"}))
+        self.assertEqual(self.seen, [])  # so nothing was started for them
+        self.assertIn("refused reason=cross-site path=/api/activity", self.audit.read_text())
+
+    def test_page_opens_from_a_link_and_can_call_the_api(self):
+        status, _, body = self.rq("GET", "/", extra=[  # a tap on the link in Slack
+            ("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document")])
+        self.assertEqual(status, 200)
+        self.assertIn(b"Slack mention watch", body)
+        for site in ("same-origin", "none", None):  # the page itself, a typed address, curl
+            with self.subTest(site=site):
+                extra = [("Sec-Fetch-Site", site)]
+                self.assertEqual(self.rq("GET", "/api/status", extra=extra)[0], 200)
+                self.assertEqual(self.rq("POST", "/api/triage", {"key": td.P1, "done": True},
+                                         extra=extra)[0], 200)
+
+
+class ServerTest(GateBase):
+    def left(self, data, before_reset=lambda: None):
+        """What the gate prints when a client sends this and drops the connection."""
+        done, end = queue.Queue(), self.gate.shutdown_request
+        self.gate.shutdown_request = lambda request: (end(request), done.put(True))
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            s = socket.create_connection(self.gate.server_address, timeout=10)
+            s.sendall(data)
+            before_reset()
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            s.close()  # a reset, as from a phone that lost its network
+            self.answer.set()
+            done.get(timeout=10)  # the handler is through, its error handling too
+        return err.getvalue()
+
+    def test_client_that_leaves_early_is_not_written_to_the_out_file(self):
+        self.answer = threading.Event()
+
+        def asked():
+            for _ in range(200):
+                if self.seen:
+                    return
+                time.sleep(0.05)
+            self.fail("the request did not reach the dashboard")
+
+        request = f"GET /api/status HTTP/1.1\r\nHost: {NAME}\r\nTailscale-User-Login: {LOGIN}\r\n"
+        with mock.patch.object(td.dash, "status", side_effect=lambda ids: self.answer.wait(10) and {}):
+            self.assertEqual(self.left(request.encode() + b"\r\n", asked), "")  # before its answer
+        self.assertEqual(self.left(request.encode()), "")  # in the middle of its request
+
+    def test_handler_bug_still_leaves_its_traceback(self):
+        self.answer = threading.Event()
+        with mock.patch.object(remote.Gate, "_handle", side_effect=ValueError("a real bug")):
+            self.assertIn("ValueError: a real bug", self.left(b"GET / HTTP/1.1\r\n\r\n",
+                                                              lambda: time.sleep(0.3)))
+
+    def test_burst_of_connections_is_not_refused(self):
+        srv = remote.make_gate(NAME, [LOGIN], self.port)
+        self.addCleanup(srv.server_close)
+        td.burst(self, srv)
 
 
 class RoutingTest(GateBase):

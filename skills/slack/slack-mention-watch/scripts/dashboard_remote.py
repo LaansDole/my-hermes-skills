@@ -169,6 +169,10 @@ class Gate(BaseHTTPRequestHandler):
         path, _, query = target.partition("?")
         if path not in GET and path not in POST and path not in ACTIONS:
             return self._refuse(404, "not-found", "not found")
+        # a page of another site may link to our page, not call the api; only browsers send this
+        if path != "/" and any(v not in ("same-origin", "none")
+                               for v in h.get_all("Sec-Fetch-Site") or ()):
+            return self._refuse(403, "cross-site", "forbidden")
         if any(not "!" <= c <= "~" for c in query):
             return self._refuse(400, "framing", "bad request")
         want = "GET" if path in GET else "POST"
@@ -209,9 +213,17 @@ class Gate(BaseHTTPRequestHandler):
                    (("Content-Security-Policy", csp),) if csp else ())
 
 
+class GateServer(ThreadingHTTPServer):
+    request_queue_size = 256  # the default of 5 turns a burst of requests into 502s
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], OSError):  # a client that went away is no news
+            super().handle_error(request, client_address)
+
+
 def make_gate(dns, logins, upstream, https_port=443, actions=False, audit=None):
     """The gate on 127.0.0.1, port 0. dns: this Mac's ts.net name; logins: who may use it."""
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), Gate)  # reached only through tailscale serve
+    srv = GateServer(("127.0.0.1", 0), Gate)  # reached only through tailscale serve
     srv.daemon_threads = True
     srv.host = dns if https_port == 443 else f"{dns}:{https_port}"
     srv.origin = "https://" + srv.host

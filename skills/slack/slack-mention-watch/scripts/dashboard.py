@@ -1527,6 +1527,11 @@ class Handler(BaseHTTPRequestHandler):
         if not self._allowed(post):
             return self._send(403, {"error": "forbidden"})
         url = urlsplit(self.path)
+        # a page of another site may link to our page, not call the api (a GET can start a
+        # process); only browsers send this header
+        if url.path.startswith("/api/") and any(v not in ("same-origin", "none")
+                                                for v in self.headers.get_all("Sec-Fetch-Site") or ()):
+            return self._send(403, {"error": "forbidden"})
         q = parse_qs(url.query)
         ids = self.server.job_ids
         job = q.get("job", [None])[0]
@@ -1601,8 +1606,12 @@ class Handler(BaseHTTPRequestHandler):
         self._handle(True)
 
 
+class Server(ThreadingHTTPServer):
+    request_queue_size = 256  # the default of 5 drops connections in a burst
+
+
 def make_server(port=8090, job_ids=None):
-    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)  # loopback only, by design
+    srv = Server(("127.0.0.1", port), Handler)  # loopback only, by design
     srv.daemon_threads = True
     srv.token = secrets.token_urlsafe(32)  # per process; never logged
     srv.nonce = secrets.token_urlsafe(16)
