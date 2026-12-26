@@ -65,6 +65,13 @@ for each new mention while you're away. Python stdlib only.
   `scripts/dashboard_ctl.py start`, which starts the page detached, waits until it is up and
   replies with the URL; `status` / `stop` likewise. Optional `/dashboard` and `/dashboard-stop`
   quick commands (`/hermes /dashboard` on Slack) skip the LLM (snippet in `SKILL.md`).
+- Dashboard on a phone: `scripts/dashboard_ctl.py remote start` shares the page over Tailscale
+  Serve and prints an `https://<mac>.<tailnet>.ts.net` address that works only on devices signed
+  in to your own tailnet (no public URL, no Funnel). A gate in front of the dashboard lets in
+  only your own Tailscale login. Default mode is view + Done; `SLACK_DASHBOARD_REMOTE_ACTIONS=1`
+  also allows follow-ups and Pause / Resume. `remote status` / `remote stop`, or the
+  `/dashboard-remote` quick command. Needs Tailscale on the Mac and the phone (setup in
+  `SKILL.md`, "Remote access from a phone").
 
 ## System design
 
@@ -75,7 +82,8 @@ for each new mention while you're away. Python stdlib only.
 | `watch_mentions.py` | this skill, `scripts/` | Stdlib-only Slack client. Finds new mentions, dedupes, renders output; GET to an allowlisted read method, plus `reactions.add` when auto-react is on. |
 | `review_spawn.py` | this skill, `scripts/` | Opt-in digest wrapper: runs `watch_mentions.py --digest --react`, starts a read-only review agent per new PR mention, annotates the digest. `--followup` is the dashboard's follow-up hook. No Slack calls. |
 | `dashboard.py` | this skill, `scripts/` | Local page on `127.0.0.1:8090`: mentions, bot replies, follow-ups, run activity, review sessions; pauses and resumes the cron job through `hermes cron`; keeps "dealt with" marks and follow-ups in `~/.hermes/scripts/.slack-dashboard-triage.json` (600). Reads the Hermes databases read-only. Reads a Slack thread and its images only for a follow-up; never writes to Slack. |
-| `dashboard_ctl.py` | this skill, `scripts/` | `start` / `status` / `stop` for `dashboard.py` as a detached background server that outlives its caller (agent, quick command). Idempotent; pid/port in `~/.hermes/scripts/.slack-dashboard.json`, log in `~/.hermes/logs/slack-dashboard.log`. |
+| `dashboard_ctl.py` | this skill, `scripts/` | `start` / `status` / `stop` for `dashboard.py` as a detached background server that outlives its caller (agent, quick command). Idempotent; pid/port in `~/.hermes/scripts/.slack-dashboard.json`, log in `~/.hermes/logs/slack-dashboard.log`. `remote start` / `remote status` / `remote stop` do the same for the gate. |
+| `dashboard_remote.py` | this skill, `scripts/` | The gate for phone access: listens on its own loopback port behind a foreground `tailscale serve` child, checks Host, Funnel and the Tailscale login on every request and `Origin` on every POST, forwards a fixed list of routes to `dashboard.py`. State in `~/.hermes/scripts/.slack-dashboard-remote.json`, audit log in `~/.hermes/logs/slack-dashboard-remote.log` (both 600). No Slack calls. |
 | Cron wrapper(s) | `~/.hermes/scripts/slack_mention_{watch,digest}_cron.py` | Real files (cron rejects symlinks) that `runpy` the skill script; the digest wrapper injects `--digest` because cron passes no args. |
 | Hermes cron job | `~/.hermes/cron/jobs.json` | Runs the wrapper on a schedule (`every 5m`), optionally wakes an LLM, delivers to Slack. |
 | State file | `~/.hermes/scripts/.slack-mention-watch.json` (600) | `last_ts` high-water mark + last 500 `channel:ts` keys. No message text. |

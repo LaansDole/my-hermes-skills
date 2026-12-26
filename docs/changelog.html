@@ -183,7 +183,7 @@
   <div class="page-head">
     <h1>Changelog</h1>
     <p class="lede">
-      43 entries across 19 skills, newest first, from each skill's <code>CHANGELOG.md</code>.
+      44 entries across 19 skills, newest first, from each skill's <code>CHANGELOG.md</code>.
       Every push that bumps a version is also published as a
       <a href="https://github.com/LaansDole/my-hermes-skills/releases" target="_blank" rel="noopener">GitHub release</a>.
     </p>
@@ -197,6 +197,11 @@
           <time class="r-date sc" datetime="2026-12-26">26 Dec</time>
           <p class="cl-skill"><a href="index.html#entry-demo-runbook">demo-runbook</a><span class="sc">v0.2.0</span></p>
           <div class="cl-changes"><ul><li>Video frames show an address bar with the live URL and the mouse pointer, with a ring on each click.</li><li><code>cdp.py</code>: <code>clickel</code>, <code>typeinto</code> and <code>key</code> send real input events.</li><li><code>record-journey.sh</code>: <code>shots</code> mode for stills and a dry run; <code>PY</code> selects the Python.</li><li>Setup uses a venv with Hermes' <code>PYTHONPATH</code> unset, which otherwise breaks Pillow.</li><li>Recordings made with 0.1.0 have no URL or pointer log and must be recorded again.</li><li>Default idle-gap cap is 4 s (was 2.5 s).</li></ul></div>
+        </li>
+        <li class="cl-row" id="slack-mention-watch-2.20.0">
+          <time class="r-date sc" datetime="2026-12-26">26 Dec</time>
+          <p class="cl-skill"><a href="index.html#entry-slack-mention-watch">slack-mention-watch</a><span class="sc">v2.20.0</span></p>
+          <div class="cl-changes"><p class="cl-kind">Added</p><ul><li>Remote access from a phone over Tailscale Serve. <code>dashboard_ctl.py remote start</code> prints an <code>https://&lt;mac&gt;.&lt;tailnet&gt;.ts.net</code> address that opens the dashboard on devices signed in to your own tailnet; <code>remote status</code> and <code>remote stop</code> go with it. No public URL, no Funnel. Needs Tailscale on the Mac and the phone (setup and troubleshooting in SKILL.md, "Remote access from a phone").</li><li>A gate in front of the dashboard for remote requests. It lets in only your own Tailscale login on this Mac's ts.net name, refuses anything that came through Funnel, forwards a fixed list of routes and stops if Funnel is turned on for its port. It never changes Tailscale serve config it did not create.</li><li>Two remote modes. View + Done (default): read every tab, tick "Done", fetch live. Full (<code>SLACK_DASHBOARD_REMOTE_ACTIONS=1</code>): also follow-ups and Pause / Resume. The page shows a "Remote" chip.</li><li>Settings: <code>SLACK_DASHBOARD_REMOTE_ACTIONS</code>, <code>SLACK_DASHBOARD_REMOTE_USERS</code>, <code>SLACK_DASHBOARD_REMOTE_PORT</code>, <code>SLACK_DASHBOARD_REMOTE_HOURS</code>, <code>SLACK_DASHBOARD_TAILSCALE_BIN</code>. None is required.</li><li>Audit log <code>~/.hermes/logs/slack-dashboard-remote.log</code> (600): start, stop and refused requests, without Slack text, tokens or logins.</li><li>Optional quick commands <code>dashboard-remote</code> and <code>dashboard-remote-stop</code> (<code>/hermes /dashboard-remote</code> on Slack).</li><li>"Cannot reach" message with "Try again" when the page loses the dashboard (Mac asleep, or Tailscale off on the phone). Loaded content stays readable and the 30 s refresh no longer stacks errors.</li><li>Phone layout: no sideways scroll at 360 px, 44 px touch targets, 16 px inputs, safe-area insets. The desktop page looks the same.</li></ul><p class="cl-kind">Changed</p><ul><li><code>dashboard_ctl.py stop</code> also stops remote access. <code>start</code> now ends with a pointer to <code>remote start</code>.</li><li>While remote access is on, macOS does not idle-sleep on AC power (<code>caffeinate -s</code>). A closed lid still sleeps.</li></ul></div>
         </li>
         <li class="cl-row" id="slack-mention-watch-2.19.0">
           <time class="r-date sc" datetime="2026-12-17">17 Dec</time>

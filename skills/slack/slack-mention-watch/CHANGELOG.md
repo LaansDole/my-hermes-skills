@@ -2,6 +2,40 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:` in SKILL.md and add a matching section; the release workflow publishes it.
 
+## [2.20.0] - 2026-12-26
+
+### Added
+- Remote access from a phone over Tailscale Serve. `dashboard_ctl.py remote start` prints an
+  `https://<mac>.<tailnet>.ts.net` address that opens the dashboard on devices signed in to
+  your own tailnet; `remote status` and `remote stop` go with it. No public URL, no Funnel.
+  Needs Tailscale on the Mac and the phone (setup and troubleshooting in SKILL.md, "Remote
+  access from a phone").
+- A gate in front of the dashboard for remote requests. It lets in only your own Tailscale
+  login on this Mac's ts.net name, refuses anything that came through Funnel, forwards a fixed
+  list of routes and stops if Funnel is turned on for its port. It never changes Tailscale
+  serve config it did not create.
+- Two remote modes. View + Done (default): read every tab, tick "Done", fetch live. Full
+  (`SLACK_DASHBOARD_REMOTE_ACTIONS=1`): also follow-ups and Pause / Resume. The page shows a
+  "Remote" chip.
+- Settings: `SLACK_DASHBOARD_REMOTE_ACTIONS`, `SLACK_DASHBOARD_REMOTE_USERS`,
+  `SLACK_DASHBOARD_REMOTE_PORT`, `SLACK_DASHBOARD_REMOTE_HOURS`,
+  `SLACK_DASHBOARD_TAILSCALE_BIN`. None is required.
+- Audit log `~/.hermes/logs/slack-dashboard-remote.log` (600): start, stop and refused
+  requests, without Slack text, tokens or logins.
+- Optional quick commands `dashboard-remote` and `dashboard-remote-stop`
+  (`/hermes /dashboard-remote` on Slack).
+- "Cannot reach" message with "Try again" when the page loses the dashboard (Mac asleep, or
+  Tailscale off on the phone). Loaded content stays readable and the 30 s refresh no longer
+  stacks errors.
+- Phone layout: no sideways scroll at 360 px, 44 px touch targets, 16 px inputs, safe-area
+  insets. The desktop page looks the same.
+
+### Changed
+- `dashboard_ctl.py stop` also stops remote access. `start` now ends with a pointer to
+  `remote start`.
+- While remote access is on, macOS does not idle-sleep on AC power (`caffeinate -s`). A closed
+  lid still sleeps.
+
 ## [2.19.0] - 2026-12-17
 
 ### Added

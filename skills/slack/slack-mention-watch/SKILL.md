@@ -1,7 +1,7 @@
 ---
 name: slack-mention-watch
-description: Use when the user asks about Slack pings, mentions or what they missed, wants @mention alerts or a triaged digest while away, or asks to start/stop/open the mention dashboard (local UI server); can opt-in auto-react (:eyes: to questions, :raised_hands: to thanks) and opt-in start a background read-only review agent for PRs it is asked to review.
-version: 2.19.0
+description: Use when the user asks about Slack pings, mentions or what they missed, wants @mention alerts or a triaged digest while away, or asks to start/stop/open the mention dashboard (local UI server, or on a phone over Tailscale); can opt-in auto-react (:eyes: to questions, :raised_hands: to thanks) and opt-in start a background read-only review agent for PRs it is asked to review.
+version: 2.20.0
 author: LaansDole
 license: MIT
 metadata:
@@ -70,8 +70,14 @@ print(r.stdout or r.stderr)
 - `status` / `stop` work the same way ("is the dashboard up?", "stop the dashboard").
 - `--port N` if 8090 is taken by something else (the script says so); `--open` also opens the
   browser -- only add it when the user asks from the CLI on the Mac, not from Slack.
-- Relay the printed URL. It is loopback only (`127.0.0.1`), so tell a Slack user it opens on the
-  Mac running Hermes, not on a phone.
+- Relay the printed URL. `start` gives a loopback URL (`127.0.0.1`): it opens on the Mac running
+  Hermes only. When the user wants it on a phone, or asks from Slack while away from the Mac,
+  run `dashboard_ctl.py remote start` instead and relay the `https://...ts.net` URL and the
+  mode it prints (see "Remote access from a phone"). If it prints an `ERROR:` line, relay that
+  line as it is: it names the one next step. Never install Tailscale, turn on Funnel or change
+  `tailscale serve` config yourself.
+- `remote status` / `remote stop` likewise ("is remote access on?", "stop sharing the
+  dashboard"). Plain `stop` also stops remote access.
 - Log: `~/.hermes/logs/slack-dashboard.log`; pid/port: `~/.hermes/scripts/.slack-dashboard.json`.
   `stop` only stops an instance `dashboard_ctl.py` started (it has the pid).
 
@@ -96,7 +102,16 @@ Same for the dashboard (`/hermes /dashboard` on Slack, no LLM involved):
   dashboard-stop:
     type: exec
     command: python3 ~/.hermes/skills/slack/slack-mention-watch/scripts/dashboard_ctl.py stop
+  dashboard-remote:
+    type: exec
+    command: python3 ~/.hermes/skills/slack/slack-mention-watch/scripts/dashboard_ctl.py remote start
+  dashboard-remote-stop:
+    type: exec
+    command: python3 ~/.hermes/skills/slack/slack-mention-watch/scripts/dashboard_ctl.py remote stop
 ```
+
+`/hermes /dashboard-remote` on Slack answers with the phone URL (see "Remote access from a
+phone"). The agent does not add these entries for you.
 
 On Slack, quick commands are NOT in the app manifest, so typing `/pings` makes Slack itself reply
 "not a valid command", and `!pings` is NOT rewritten either (the `!` prefix only maps built-in
@@ -589,7 +604,8 @@ That runs in the foreground. To run it in the background (and from Slack / an ag
 `scripts/dashboard_ctl.py start|status|stop` -- see "On demand: start the dashboard".
 
 `--port N` (default 8090). It binds `127.0.0.1` only; `--host` accepts `127.0.0.1` or
-`localhost` and refuses anything else. `--check` prints the detected jobs and each data source
+`localhost` and refuses anything else. A phone reaches it through a separate gate, see "Remote
+access from a phone". `--check` prints the detected jobs and each data source
 (found / MISSING), then exits without starting a server.
 
 Watched jobs are detected from `~/.hermes/cron/jobs.json`: script `slack_mention_digest_cron.py`
@@ -811,12 +827,110 @@ on `/api/mentions` and `/api/replies` is above 0 and at most 2160; the page send
 
 Every request must carry a loopback `Host` header (DNS-rebinding guard); every POST also needs
 the page's per-process CSRF token and a same-origin `Origin`. There is no login: anyone who can
-open a local port on the machine as you can use the page.
+open a local port on the machine as you can use the page. Remote requests never reach the
+dashboard directly; they pass the gate in the next section first.
 
 Env: `HERMES_HOME` (default `~/.hermes`), `HERMES_BIN` (default `hermes` on PATH, else
 `~/.local/bin/hermes`), `SLACK_DASHBOARD_TRIAGE`, `SLACK_DASHBOARD_FOLLOWUP_CMD`,
 `SLACK_DASHBOARD_ASK_CMD`, `SLACK_DASHBOARD_SESSIONS_CMD` and `SLACK_DASHBOARD_RETENTION_DAYS`
 (above).
+
+## Remote access from a phone
+
+`dashboard_ctl.py remote start` shares the dashboard with your own phone over
+[Tailscale Serve](https://tailscale.com/kb/1312/serve). The page gets an
+`https://<mac>.<tailnet>.ts.net` address that works only on devices signed in to your tailnet.
+There is no public URL, and Funnel is never used.
+
+```
+phone (Tailscale app) -> WireGuard -> tailscale serve on the Mac (HTTPS)
+    -> dashboard_remote.py (the gate, own loopback port) -> dashboard.py (127.0.0.1:8090)
+```
+
+### One-time setup
+
+On the Mac:
+
+1. Install Tailscale (https://tailscale.com/download or the Mac App Store) and sign in.
+2. In the Tailscale admin console, DNS page: turn on MagicDNS and HTTPS Certificates.
+3. The first `remote start` may print a link from Tailscale to allow Serve for the tailnet.
+   Open it once, then run the command again.
+
+On the phone:
+
+1. Install the Tailscale app and sign in with the same account as the Mac.
+2. Switch Tailscale on. It must be on whenever you open the page.
+
+### Quick commands
+
+```bash
+CTL=~/.hermes/skills/slack/slack-mention-watch/scripts/dashboard_ctl.py
+python3 $CTL remote start     # starts the dashboard if needed, prints the URL and the mode
+python3 $CTL remote status    # URL, since when, mode; exit 3 when off
+python3 $CTL remote stop      # stops sharing; the dashboard on the Mac keeps running
+```
+
+From Slack, with the quick commands of "Quick command `/pings`" in place:
+`/hermes /dashboard-remote` and `/hermes /dashboard-remote-stop`.
+
+Remote access stays on until you stop it, the Mac restarts, or Tailscale stops.
+`SLACK_DASHBOARD_REMOTE_HOURS=8` ends it by itself after 8 hours.
+
+Two modes:
+
+- view + Done (default): read every tab, tick "Done", write notes, "Fetch live from Slack" and
+  "What's waiting?". Follow-up panels, the `f` key and Pause / Resume are hidden, and the gate
+  refuses those requests.
+- full (`SLACK_DASHBOARD_REMOTE_ACTIONS=1` in `~/.hermes/.env`, then `remote stop` and
+  `remote start`): also "Ask", "Send to agent" and Pause / Resume. A lost unlocked phone could
+  then start agents on the Mac, so leave it off unless you need it.
+
+The page shows a "Remote" chip in both modes. If the Mac cannot be reached it shows one message
+with "Try again"; what was already loaded stays readable.
+
+### How it is protected
+
+- Tailnet only: Tailscale carries the traffic over WireGuard and ends TLS on the Mac. No third
+  party sees the page.
+- The gate refuses every request unless all of these hold: the `Host` is exactly this Mac's
+  ts.net name, there is no `Tailscale-Funnel-Request` header, and there is exactly one
+  `Tailscale-User-Login` header equal to the Mac's own Tailscale login. Tailscale sets that
+  header itself and removes copies sent by a client. Other people and tagged or shared devices
+  in the tailnet are refused. `SLACK_DASHBOARD_REMOTE_USERS` adds more exact logins.
+- Every POST needs `Origin: https://<that host>` and the dashboard's CSRF token, so a web page
+  open on the phone cannot press buttons for you.
+- Only a fixed list of routes is forwarded, matched on the raw path. Request headers are built
+  from scratch, bodies are capped at 64 KiB, and `Transfer-Encoding` is refused.
+- Funnel: the gate does not start when Funnel is on for its port, checks again every 60 s and
+  stops if Funnel appears or the check fails 3 times in a row.
+- It never runs `tailscale serve reset` or `tailscale funnel`, and leaves serve config it did
+  not create alone. If the HTTPS port is already used it refuses and names
+  `SLACK_DASHBOARD_REMOTE_PORT`.
+- `tailscale serve` runs in the foreground as a child of the gate, so the sharing ends when the
+  gate ends. `remote stop` also removes a child left behind by a killed gate.
+- Audit log `~/.hermes/logs/slack-dashboard-remote.log` (600): start, stop and why, refused
+  requests (reason and route, at most 20 lines a minute). No Slack text, CSRF tokens or logins.
+- Not covered: other programs running as you on the Mac (they can already use port 8090), and
+  an unlocked phone in someone else's hands. Use the phone's screen lock.
+
+### Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `ERROR: Tailscale is not installed on this Mac` | No `tailscale` CLI on PATH and no Tailscale app | Install Tailscale and sign in, or set `SLACK_DASHBOARD_TAILSCALE_BIN` to the CLI path. |
+| `ERROR: Tailscale is stopped` / `signed out` | Tailscale is off on the Mac | Open the Tailscale app, connect or sign in, run `remote start` again. |
+| `ERROR: HTTPS certificates are off` / `no Tailscale DNS name` | MagicDNS or HTTPS Certificates is off for the tailnet | Turn both on in the admin console, DNS page. |
+| `ERROR: This Mac is a tagged Tailscale device` | Tagged devices send no user login, so the gate could not tell who asks | Remove the tags from the Mac in the admin console. |
+| `ERROR: Tailscale already serves something on HTTPS port 443` | Another `tailscale serve` uses the port; it is left as it is | Set `SLACK_DASHBOARD_REMOTE_PORT=8443` (or `10000`); the URL then ends in `:8443`. |
+| `ERROR: Tailscale Funnel (public internet) is on` | Funnel is on for the port | Turn Funnel off yourself, or use another `SLACK_DASHBOARD_REMOTE_PORT`. |
+| Phone: the page does not load, or "Cannot reach the Mac" | The Mac sleeps, or Tailscale is off on the phone | Wake the Mac; switch Tailscale on in the phone app; tap "Try again". |
+| Phone: the address is not found although Tailscale is installed | Another VPN is active on the phone. A phone runs one VPN at a time, so the other one switched Tailscale off | Disconnect the other VPN and switch Tailscale on. |
+| It worked, then stopped after a while | The Mac went to sleep. On power the gate keeps it awake (`caffeinate -s`); a closed lid or battery power still sleeps | Keep the Mac on power with the lid open, or wake it. Sharing resumes when it wakes if the gate is still running; otherwise run `remote start` again. |
+| Phone: `forbidden` (403) | The phone is signed in to Tailscale as someone else, the device is tagged or shared, or the address was typed with another host name | Sign in on the phone with the Mac's Tailscale account; open the exact URL `remote start` printed. |
+| "Follow-ups and pause / resume are off for remote access" | View + Done mode | Use the Mac, or set `SLACK_DASHBOARD_REMOTE_ACTIONS=1` and restart remote access. |
+| `remote status` says a tailscale serve child was left behind | The gate was killed hard | `remote stop`. |
+
+Settings are in "Config" (`SLACK_DASHBOARD_REMOTE_*`, `SLACK_DASHBOARD_TAILSCALE_BIN`).
 
 ## Write guarantee
 
@@ -866,6 +980,14 @@ downloaded images under `~/.hermes/cache/slack-followup-files/` (deleted with th
 and the retention prune: `hermes sessions prune --older-than <N>d --source cron --title "<job
 name> · " --yes` (argv list, no shell, 120 s), only for watched job names, never without
 `--title`, only sessions older than `SLACK_DASHBOARD_RETENTION_DAYS`, never when it is `0`.
+`dashboard_remote.py` makes no Slack calls and reads no Slack data itself: it forwards allowed
+requests to the dashboard. The programs it runs, as argv lists without a shell: `tailscale
+status --json`, `tailscale serve status --json`, one foreground `tailscale serve
+--https=<port> http://127.0.0.1:<gate port>` and, on macOS, `caffeinate -s -w <gate pid>`. It
+never runs `tailscale serve reset` or `tailscale funnel`. Its files: the state file
+`~/.hermes/scripts/.slack-dashboard-remote.json` and the audit log
+`~/.hermes/logs/slack-dashboard-remote.log` (both 600, no Slack text, CSRF token or login).
+Covered by `tests/test_dashboard_remote.py`.
 A follow-up starts one process: the Ask command (180 s timeout) or the follow-up hook (90 s
 timeout), as an argv list without a shell, only on that click, only for a notification the bot
 was given, one of its replies or an earlier follow-up, and never two agent starts at once for
@@ -904,6 +1026,11 @@ Settings come from the process env, then `~/.hermes/.env` directly.
 | `SLACK_DASHBOARD_ASK_CMD` | unset -> `claude -p --model haiku --allowedTools Read` if `claude` is on PATH, else "Ask" is disabled |
 | `SLACK_DASHBOARD_SESSIONS_CMD` | unset -> `review_spawn.py --sessions --json`; status of the sessions named in notifications and bot replies |
 | `SLACK_DASHBOARD_RETENTION_DAYS` | `14`; days of notifications, bot replies and follow-ups the dashboard shows and keeps (older cron sessions of watched jobs are pruned through `hermes sessions prune`); `0` = off |
+| `SLACK_DASHBOARD_REMOTE_ACTIONS` | unset -> remote access is view + Done; `1` = also follow-ups and Pause / Resume |
+| `SLACK_DASHBOARD_REMOTE_USERS` | empty; more Tailscale logins allowed to use remote access, comma separated, exact addresses, no wildcards (the Mac's own login is always allowed) |
+| `SLACK_DASHBOARD_REMOTE_PORT` | `443`; HTTPS port of the share (Tailscale Serve accepts 443, 8443 and 10000) |
+| `SLACK_DASHBOARD_REMOTE_HOURS` | unset -> remote access runs until stopped; a number = hours after which it stops by itself |
+| `SLACK_DASHBOARD_TAILSCALE_BIN` | `tailscale` on PATH, else `/Applications/Tailscale.app/Contents/MacOS/Tailscale` |
 
 ## Troubleshooting
 

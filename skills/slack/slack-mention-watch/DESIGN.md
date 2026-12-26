@@ -241,7 +241,9 @@ custom properties in `dashboard.py` equal the frontmatter of this file.
 
 - Full width. There are no max-width or reading-measure caps on containers or prose, by the
   owner's rule.
-- Side padding is 48px on desktop and 16px at 640px or narrower.
+- Side padding is 48px on desktop and 16px at 640px or narrower, and never less than the
+  device's safe-area insets (`viewport-fit=cover`): the header clears the notch, the bottom
+  lines clear the home indicator.
 - One text column. A notification row is a grid with fixed tracks: the "Follow up" button (88px),
   the sender (`clamp(12rem, 18vw, 16rem)`), the text, the time line. A long sender name or source
   pill wraps inside its track and never moves the text. Bot reply and follow-up bodies have no
@@ -249,7 +251,12 @@ custom properties in `dashboard.py` equal the frontmatter of this file.
   notification text column, under the time that follows the button in the head line.
 - At 900px or narrower, list rows reflow into stacked records (sender and time, then source and
   actions, then text) and the inset is 0. At 640px or narrower header actions wrap below the
-  state sentence, and the tab strip scrolls sideways.
+  state sentence, the tab strip scrolls sideways with the open tab kept in view, and the
+  Activity and Reviews tables become stacked records (each cell on its own line behind its
+  column label).
+- Touch (640px or narrower, or a coarse pointer): every control is a 44px target and every
+  field is 16px text, so iOS does not zoom into it. A session chip keeps its size; its tap area
+  reaches 12px above and below. Links inside running text keep the height of their line.
 - Nothing scrolls horizontally at any width: `overflow-wrap: anywhere` is set on the body, so a
   long name, model or command wraps.
 
@@ -321,7 +328,7 @@ custom properties in `dashboard.py` equal the frontmatter of this file.
      done, Running only, Agent only. Activity: Errors only.
   4. The tally ("7 of 365", read out as "Showing 7 of 365 runs") and the tab's action ("Fetch
      live from Slack") flush right.
-  Controls are 36px high. Defaults: 24h, every toggle off.
+  Controls are 36px high (44px on touch). Defaults: 24h, every toggle off.
 - **Active filters:** a second line in the bar, shown only when a search or a toggle is on: one
   removable accent chip per filter ("Asks you only ×", the × is drawn), then a "Clear all" text
   button for the tab. The time scope has no chip: its control shows it. Removing the last chip
@@ -332,7 +339,7 @@ custom properties in `dashboard.py` equal the frontmatter of this file.
   ("No mentions reached the bot in the last 3 days.").
 - **Mobile (640px or narrower):** the bar is three rows: search; the scope filling the width;
   "Filters (n)" (n = pressed toggles, `aria-expanded`) with the tally on its right. The button
-  opens the toggle chips and the tab's action as further rows. Chips are 36px high there.
+  opens the toggle chips and the tab's action as further rows. Chips are 44px high there.
 - **Remembered:** the filters, the scope and the active tab are kept in localStorage
   (`smw-filters`, version 3: one scope, one object of search and toggles per tab) and applied
   before the first fetch; the URL hash wins for the tab. A version 2 value (one scope per tab)
@@ -345,6 +352,16 @@ custom properties in `dashboard.py` equal the frontmatter of this file.
   on top, stuck to the bottom of the window so it shows at any scroll position; absent when
   there is nothing to say. Ticking "Done" adds an "Undo" text button. A message leaves after
   10 s unless the pointer or the focus is on it; an error stays until the next message.
+- **Cannot reach line:** while the server does not answer (network error, timeout, or the
+  gate's 502), one line above the message line, same band and edge: "Cannot reach the Mac. It
+  may be asleep, or Tailscale is off on this phone." (on the Mac itself: "Cannot reach the
+  dashboard. Is it still running?") and a "Try again" button. It appears once, however many
+  refreshes fail, and leaves on the first answer. Loaded content stays; a region that never
+  loaded says "Not loaded yet.".
+- **Remote chip:** a mute caps chip "Remote" at the top of the header band, only when the page
+  came through the phone gate. Its tooltip names the mode: "Remote: view and mark done" or
+  "Remote: all actions". In view mode the Follow up buttons and panels, the `f` key and the
+  Pause / Resume controls are not built, and the row has no Follow up column.
 - **Dividers**, strongest first. A group heading: 36px above, 8px below, a 1px rule in the edge
   colour. An item (notification row, bot-reply run, follow-up thread): a 1px rule with 20 to
   24px of space on both sides. Inside an item: hairlines in tight spacing (8 to 12px), so the
@@ -367,8 +384,7 @@ custom properties in `dashboard.py` equal the frontmatter of this file.
   a second one, "Done (n)", at the end. Done rows drop to ink-2 as a whole (sender, text, links)
   and their chips, pills and avatar to ink-2 on the mute tint; they are never struck through. At
   900px or narrower the record stacks: sender and time, source and "Open · Done", the Follow up
-  button, then the text; at 640px or narrower the button, the Open link and the Done label are
-  36px high.
+  button, then the text; on touch the button, the Open link and the Done label are 44px high.
 - **Keys** (Notifications): j / k move the focus down / up the rows that show (the focused row
   has the accent focus ring), x ticks "Done" on it, f opens its follow-up panel; a small line
   under the list names them (hidden at 640px or narrower). They are off while a field has the
