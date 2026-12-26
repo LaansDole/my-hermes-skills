@@ -12,13 +12,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:
   access from a phone").
 - A gate in front of the dashboard for remote requests. It lets in only your own Tailscale
   login on this Mac's ts.net name, refuses anything that came through Funnel, forwards a fixed
-  list of routes and stops if Funnel is turned on for its port. It never changes Tailscale
-  serve config it did not create.
+  list of routes and stops if Funnel is turned on for its port or Tailscale drops its share. It
+  never changes Tailscale serve config it did not create.
+- `remote stop` says "stopped" only when no `tailscale serve` process of the gate is left, also
+  behind a wrapper script or after the gate was killed. Otherwise it names the process and
+  exits 1. `remote start`, `remote stop` and `stop` run one at a time.
+- `remote start` uses the dashboard that is already running, on any port, and starts it again if
+  it crashed.
 - Two remote modes. View + Done (default): read every tab, tick "Done", fetch live. Full
   (`SLACK_DASHBOARD_REMOTE_ACTIONS=1`): also follow-ups and Pause / Resume. The page shows a
   "Remote" chip.
 - Settings: `SLACK_DASHBOARD_REMOTE_ACTIONS`, `SLACK_DASHBOARD_REMOTE_USERS`,
-  `SLACK_DASHBOARD_REMOTE_PORT`, `SLACK_DASHBOARD_REMOTE_HOURS`,
+  `SLACK_DASHBOARD_REMOTE_PORT`, `SLACK_DASHBOARD_REMOTE_HOURS` (time asleep counts),
   `SLACK_DASHBOARD_TAILSCALE_BIN`. None is required.
 - Audit log `~/.hermes/logs/slack-dashboard-remote.log` (600): start, stop and refused
   requests, without Slack text, tokens or logins.
@@ -35,6 +40,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:
   `remote start`.
 - While remote access is on, macOS does not idle-sleep on AC power (`caffeinate -s`). A closed
   lid still sleeps.
+- The dashboard refuses requests to `/api/` that a browser marks as coming from another site, so
+  a web page you have open cannot make it start processes. A link to the page still opens, and
+  curl works as before.
+- The dashboard no longer drops connections when many arrive at once.
 
 ## [2.19.0] - 2026-12-17
 
