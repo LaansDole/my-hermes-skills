@@ -33,6 +33,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import quote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -46,7 +47,7 @@ ACTIONS = frozenset({"/api/followup", "/api/control"})  # start agents, pause cr
 BODY_MAX = 64 * 1024
 CLIENT_TIMEOUT, UPSTREAM_TIMEOUT = 30, 130  # seconds; a live fetch may take 120 s
 CLI_TIMEOUT, MAP_WAIT = 4, 6  # seconds: one tailscale call; for our mapping to show in the config
-CHECK_EVERY, CHECK_FAILS = 60, 3  # Funnel recheck: seconds between; failures in a row that stop us
+CHECK_EVERY, CHECK_FAILS = 60, 3  # serve config recheck: seconds between; bad ones in a row that stop us
 LOG_PER_MINUTE = 20  # refused requests written to the audit log per minute
 TOKEN = re.compile(r"[A-Za-z0-9_-]{1,128}")
 DNS = re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
@@ -412,9 +413,20 @@ def _stop(child):
     return False
 
 
+def _said(out, logins):
+    """The end of what the tailscale child printed, for an error message, without login names."""
+    fd = out.fileno()  # pread: the child may still be writing through the same file offset
+    said = os.pread(fd, os.fstat(fd).st_size, 0).decode("utf-8", "replace")
+    for login in logins:
+        for form in (login, quote(login, safe="")):
+            said = re.sub(re.escape(form), "<login>", said, flags=re.I)
+    said = said.strip()[-600:]  # after the names are out: a cut could leave half of one
+    return f" and said:\n{said}" if said else "."
+
+
 def run(cli, dns, logins, conf, upstream):
-    """Serve until a signal, the tailscale child's exit, Funnel, or the optional expiry.
-    Returns the exit code."""
+    """Serve until a signal, the tailscale child's exit, Funnel, a lost mapping, or the optional
+    expiry. Returns the exit code."""
     port, audit = conf["port"], Audit(log_path())
     gate = make_gate(dns, logins, upstream, port, conf["actions"], audit)
     gate_port = gate.server_address[1]
@@ -442,13 +454,8 @@ def run(cli, dns, logins, conf, upstream):
             if stop.wait(0.2):
                 return 0
             if child.poll() is not None:
-                out.seek(0)
-                said = out.read()[-600:].decode("utf-8", "replace").strip()
-                for login in logins:
-                    said = said.replace(login, "<login>")
                 why.append("serve-exited")
-                raise Refuse("tailscale serve stopped at once"
-                             + (f" and said:\n{said}" if said else ".")
+                raise Refuse("tailscale serve stopped at once" + _said(out, logins)
                              + "\nFix that, then run this again.")
             try:
                 now = serve_config(cli)
@@ -462,8 +469,10 @@ def run(cli, dns, logins, conf, upstream):
                 break
             if time.monotonic() > deadline:
                 why.append("no-mapping")
-                raise Refuse("tailscale serve did not show the dashboard mapping in time. "
-                             "Check `tailscale serve status`, then run this again.")
+                # on first use Tailscale prints a link to allow Serve and waits for it
+                raise Refuse("tailscale serve did not show the dashboard mapping in time"
+                             + _said(out, logins) + "\nIf there is a link, open it once; else check "
+                             "`tailscale serve status`. Then run this again.")
         url = gate.origin
         mode = "full" if conf["actions"] else "view"
         _write_state({**state, "url": url, "mode": mode,  # a url in the file = sharing is on
@@ -476,27 +485,31 @@ def run(cli, dns, logins, conf, upstream):
             awake = subprocess.Popen(["caffeinate", "-s", "-w", str(os.getpid())],
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL, start_new_session=True)
-        ends = time.monotonic() + conf["hours"] * 3600 if conf["hours"] else None
+        # the wall clock: time.monotonic() stands still while a Mac sleeps
+        # ponytail: a clock set back by hand makes the limit that much longer
+        ends = time.time() + conf["hours"] * 3600 if conf["hours"] else None
         check_at, fails = time.monotonic() + CHECK_EVERY, 0
         while not stop.wait(min(1, CHECK_EVERY)):
             if child.poll() is not None:
                 why.append("serve-exited")
                 return 1
-            if ends and time.monotonic() >= ends:
+            if ends and time.time() >= ends:
                 why.append("expired")
                 return 0
             if time.monotonic() >= check_at:
                 check_at = time.monotonic() + CHECK_EVERY
                 try:
-                    if funnel_on(serve_config(cli), port):
+                    now = serve_config(cli)
+                    if funnel_on(now, port):
                         why.append("funnel")
                         return 1
-                    fails = 0
+                    bad = None if mapped(now, dns, port, gate_port) else "mapping-gone"
                 except CheckFailed:
-                    fails += 1
-                    if fails >= CHECK_FAILS:
-                        why.append("check-failed")
-                        return 1
+                    bad = "check-failed"
+                fails = fails + 1 if bad else 0
+                if fails >= CHECK_FAILS:
+                    why.append(bad)
+                    return 1
         return 0
     except Refuse as e:
         print(f"ERROR: {e}", file=sys.stderr, flush=True)

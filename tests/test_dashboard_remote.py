@@ -378,7 +378,8 @@ class AuditTest(GateBase):
 # its mapping to the serve config (under Foreground, or at the top with "flat") and takes only
 # that mapping away on SIGTERM / SIGINT ("slow_bye": after that many seconds). With "mac_app" it
 # is the binary inside Tailscale.app: the CLI only with TAILSCALE_BE_CLI or signs of a shell.
-# "slow_status": `status --json` takes that many seconds.
+# "slow_status": `status --json` takes that many seconds. "hide": the next so many answers of
+# `serve status` are empty. "no_mapping" with "serve_says": serve prints that and waits.
 FAKE_TS = "#!" + sys.executable + r'''
 import json, os, signal, sys, time
 D = %r
@@ -402,6 +403,9 @@ if a == ["status", "--json"]:
     sys.stdout.write(w["status"] if isinstance(w["status"], str) else json.dumps(w["status"]))
     sys.exit(w.get("status_exit", 0))
 if a == ["serve", "status", "--json"]:
+    if w.get("hide"):
+        put({**w, "hide": w["hide"] - 1})
+        w["serve"] = {}
     print(json.dumps(w["serve"]))
     sys.exit(w.get("serve_status_exit", 0))
 if len(a) == 3 and a[0] == "serve" and a[1].startswith("--https=") and a[2].startswith("http://127.0.0.1:"):
@@ -429,7 +433,8 @@ if len(a) == 3 and a[0] == "serve" and a[1].startswith("--https=") and a[2].star
         sys.exit(0)
     signal.signal(signal.SIGTERM, bye)
     signal.signal(signal.SIGINT, bye)
-    print("Available within your tailnet:\nhttps://" + key + "/\nPress Ctrl+C to exit.", flush=True)
+    print(w.get("serve_says") or "Available within your tailnet:\nhttps://" + key
+          + "/\nPress Ctrl+C to exit.", flush=True)
     while True:
         time.sleep(0.1)
 sys.stderr.write("fake tailscale: unexpected " + repr(a) + "\n")
@@ -611,8 +616,12 @@ class PreflightTest(FakeTailscale, unittest.TestCase):
         self.assertEqual(remote.serve_config(self.cli), {})
 
 
-# The gate as its own process, with the slow constants shortened; argv after -c is main()'s.
-RUNNER = ("import importlib.util, sys\n"
+# The gate as its own process, with the slow constants shortened; argv after -c is main()'s. Once
+# the "slept" file exists the wall clock is 8 hours further and time.monotonic() is not: what a
+# process sees after its Mac slept that long.
+RUNNER = ("import importlib.util, os, sys, time\n"
+          "real = time.time\n"
+          "time.time = lambda: real() + 8 * 3600 * os.path.exists(%r)\n"
           "s = importlib.util.spec_from_file_location('gate', %r)\n"
           "m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
           "m.CHECK_EVERY, m.MAP_WAIT = %r, %r\n"
@@ -635,7 +644,8 @@ class LifecycleTest(FakeTailscale, unittest.TestCase):
         self.env = self.clean_env(self.home)
 
     def gate(self, check_every=60, map_wait=5, **env):
-        p = subprocess.Popen([sys.executable, "-c", RUNNER % (str(SCRIPT), check_every, map_wait),
+        code = RUNNER % (str(self.ts / "slept"), str(SCRIPT), check_every, map_wait)
+        p = subprocess.Popen([sys.executable, "-c", code,
                               "--upstream-port", str(free_port())], env={**self.env, **env},
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(lambda: (p.poll() is None and p.kill(), p.wait(), p.stdout.close(), p.stderr.close()))
@@ -772,6 +782,29 @@ class LifecycleTest(FakeTailscale, unittest.TestCase):
         self.world(serve_status_exit=0)
         self.assertEqual(self.serving(), [])
 
+    def test_mapping_gone_three_times_stops_the_gate(self):
+        p = self.gate(check_every=0.2)
+        st = self.up(p)
+        self.world(serve={})  # dropped by Tailscale; the CLI process itself runs on
+        self.ended(p, 1, "mapping-gone")
+        with self.assertRaises(OSError):
+            os.kill(st["child_pid"], 0)
+
+    def test_mapping_gone_twice_is_no_reason_to_stop(self):
+        p = self.gate(check_every=0.2)
+        self.up(p)
+        for _ in range(2):
+            self.world(hide=2)
+            seen = len(self.ts_calls())
+            for _ in range(200):  # both empty answers, then at least one with the mapping
+                if len(self.ts_calls()) >= seen + 4:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(self.world()["hide"], 0)
+            self.assertIsNone(p.poll())
+        p.send_signal(signal.SIGTERM)
+        self.ended(p, 0, "signal")
+
     def test_existing_serve_config_left_untouched(self):
         # something else on our port: refused, nothing changed
         self.world(serve=OTHER)
@@ -796,6 +829,37 @@ class LifecycleTest(FakeTailscale, unittest.TestCase):
         self.up(p)
         self.ended(p, 0, "expired")
         self.assertEqual(self.serving(), [])
+
+    def test_hours_limit_counts_time_asleep(self):
+        p = self.gate(SLACK_DASHBOARD_REMOTE_HOURS="8")
+        self.up(p)
+        (self.ts / "slept").touch()
+        self.ended(p, 0, "expired")
+        self.assertEqual(self.serving(), [])
+
+    def test_first_use_link_is_shown_when_the_cli_waits(self):
+        link = "https://login.tailscale.com/f/serve?node=n1"
+        self.world(no_mapping=True, serve_says="Serve is not enabled on your tailnet.\n"
+                                               f"To enable, visit:\n\n         {link}\n")
+        p = self.gate(map_wait=1)
+        self.assertEqual(p.wait(15), 1)
+        err = p.stderr.read()
+        self.assertIn("did not show the dashboard mapping", err)
+        self.assertIn(link, err)
+        self.assertIn("run this again", err)
+
+    def test_login_is_kept_out_of_shown_child_output(self):
+        for says in (LOGIN, LOGIN.upper(), "?user=me%40example.com",
+                     LOGIN + " " + "x" * 580):  # only the end is shown: not half a login either
+            for waits in (False, True):  # the CLI exits, or prints and waits
+                with self.subTest(says=says[:30], waits=waits):
+                    self.world(no_mapping=waits, serve_exit=None if waits else 1,
+                               serve_says=f"Serve is not enabled ({says}) end\n")
+                    p = self.gate(map_wait=1)
+                    self.assertEqual(p.wait(15), 1)
+                    err = p.stderr.read()
+                    self.assertIn(") end", err)
+                    self.assertNotIn("ample.com", err.lower())
 
     def test_serve_that_fails_at_once(self):
         self.world(serve_exit=1, serve_says=f"Serve is not enabled on your tailnet ({LOGIN}).\n")
