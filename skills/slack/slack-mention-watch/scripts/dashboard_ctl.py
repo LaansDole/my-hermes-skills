@@ -120,23 +120,23 @@ def status(port):
 
 
 def stop(port):
-    remote_stop(quiet=True)
+    failed = remote_stop(quiet=True)
     st = load()
     pid = st.get("pid")
     if _is(pid, "dashboard.py"):
-        _end(pid, lambda: pid_alive(pid), 3)
+        _end(lambda: [pid] if pid_alive(pid) else [], 3)
         try:
             os.remove(STATE)
         except OSError:
             pass
         print(f"slack-mention dashboard stopped (pid {pid})")
-        return 0
+        return failed
     if listening(st.get("port", port)) and is_dashboard(st.get("port", port)):
         print("dashboard is running but was not started by dashboard_ctl.py (no pid); "
               "stop it where it was started")
         return 1
     print("slack-mention dashboard not running")
-    return 0
+    return failed
 
 
 # --- remote access: the Tailscale gate (dashboard_remote.py) -----------------------------------
@@ -159,23 +159,36 @@ def _gate(st):
     return _is(st.get("pid"), "/dashboard_remote.py")
 
 
-def _serve_child(st):
-    """The gate's `tailscale serve` child, alive: it can outlive a SIGKILLed gate."""
-    return _is(st.get("child_pid"), "serve", f"--https={st.get('https_port')}",
-               f"http://127.0.0.1:{st.get('gate_port')}")
-
-
-def _end(pid, alive, seconds):
-    """SIGTERM, then SIGKILL if it is still there; a pid that just went away is fine."""
+def _serve_pids(st):
+    """Every live process of the gate's `tailscale serve`: it can outlive a SIGKILLed gate, and
+    when `tailscale` is a wrapper script the real program can outlive the script. Found by their
+    arguments, which name the gate's own port; the pid of the script would not be enough."""
     try:
-        os.kill(pid, signal.SIGTERM)
-        for _ in range(seconds * 10):
-            if not alive():
-                return
+        r = subprocess.run(["ps", "-Aww", "-o", "pid=", "-o", "command="], capture_output=True,
+                           encoding="utf-8", errors="replace", timeout=5, check=True)
+    except (OSError, subprocess.SubprocessError):  # never answer "off" without having looked
+        sys.exit("ERROR: could not list the running processes, so remote access may still be on. "
+                 "Run this again.")
+    args = f" serve --https={st.get('https_port')} http://127.0.0.1:{st.get('gate_port')} "
+    return [int(line.split()[0]) for line in r.stdout.splitlines() if args in line + " "]
+
+
+def _end(pids, seconds):
+    """SIGTERM to all of pids(), then SIGKILL to what is still there. Returns what is left."""
+    for sig, wait in ((signal.SIGTERM, seconds), (signal.SIGKILL, 2)):
+        for pid in pids():
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass  # it just went away, or it is not ours to signal
+        until = time.monotonic() + wait
+        while pids():
+            if time.monotonic() >= until:
+                break
             time.sleep(0.1)
-        os.kill(pid, signal.SIGKILL)
-    except OSError:
-        pass
+        else:
+            return []
+    return pids()
 
 
 def _mode(st):
@@ -188,7 +201,8 @@ def remote_start(port):
     if _gate(st) and st.get("url"):
         print(f"remote access already on: {st.get('url')}\nMode: {_mode(st)}")
         return 0
-    remote_stop(quiet=True)  # a tailscale child left behind by a killed gate
+    if remote_stop(quiet=True):  # a tailscale child left behind by a killed gate
+        return 1
     if start(port, False, quiet=True):
         return 1
     os.makedirs(os.path.dirname(REMOTE_OUT), exist_ok=True)
@@ -211,7 +225,8 @@ def remote_start(port):
                 print(f.read().strip() or f"ERROR: the remote gate exited with {p.returncode}")
             return 1
         time.sleep(0.1)
-    _end(p.pid, lambda: p.poll() is None, 3)
+    _end(lambda: [p.pid] if p.poll() is None else [], 3)
+    remote_stop(quiet=True)  # a tailscale child, if the gate had to be killed
     print(f"ERROR: remote access did not start in {REMOTE_WAIT} s. Check that the Tailscale app "
           "says Connected, then run this again.")
     return 1
@@ -223,19 +238,24 @@ def remote_status():
         print(f"remote access on: {st.get('url')} (since {st.get('started')})\nMode: {_mode(st)}")
         return 0
     print("remote access off" + ("; a tailscale serve child was left behind, run: "
-                                 "dashboard_ctl.py remote stop" if _serve_child(st) else ""))
+                                 "dashboard_ctl.py remote stop" if _serve_pids(st) else ""))
     return 3
 
 
 def remote_stop(quiet=False):
     st = load(REMOTE_STATE)
-    was = False
-    if _gate(st):  # the gate stops its tailscale child and removes the state file
-        _end(st["pid"], lambda: _gate(st), 8)
-        was = True
-    if _serve_child(st):  # left behind by a SIGKILLed gate
-        _end(st["child_pid"], lambda: _serve_child(st), 5)
-        was = True
+    was, left = False, []
+    # the gate first: it stops its tailscale child and removes the state file; then whatever a
+    # SIGKILLed gate or a wrapper script left behind
+    for pids, seconds in ((lambda: [st["pid"]] if _gate(st) else [], 8), (lambda: _serve_pids(st), 5)):
+        if pids():
+            was = True
+            left += _end(pids, seconds)
+    if left:  # the state file stays: the next `remote stop` finds them again
+        print(f"ERROR: could not end pid {', pid '.join(map(str, left))}, so remote access may still "
+              f"be on. End it yourself (sudo kill {' '.join(map(str, left))}), then run "
+              "dashboard_ctl.py remote stop again.")
+        return 1
     try:
         os.remove(REMOTE_STATE)
     except OSError:

@@ -261,9 +261,15 @@ def find_cli():
     return found
 
 
+def _cli_env():
+    """The binary inside Tailscale.app is the app, not the CLI, unless this is set or a shell
+    started it; the Hermes gateway runs under launchd, without a shell."""
+    return {**os.environ, "TAILSCALE_BE_CLI": "1"}
+
+
 def _ts(cli, *args):
     return subprocess.run([cli, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                          timeout=CLI_TIMEOUT)
+                          timeout=CLI_TIMEOUT, env=_cli_env())
 
 
 def preflight(cli):
@@ -386,13 +392,24 @@ def _drop_state():
 
 
 def _stop(child):
-    if child and child.poll() is None:
-        child.terminate()  # a foreground `tailscale serve` takes its mapping down on exit
-        try:
-            child.wait(5)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait(5)
+    """End the child's process group: when `tailscale` is a wrapper script, the program it started
+    is in there too and can outlive it. True when nothing of the group is left."""
+    if not child:
+        return True
+    # a foreground `tailscale serve` takes its mapping down on SIGTERM
+    for sig, seconds in ((signal.SIGTERM, 5), (signal.SIGKILL, 2)):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            child.poll()  # reaps it
+            try:
+                os.killpg(child.pid, sig)
+            except ProcessLookupError:
+                return True
+            except PermissionError:
+                pass  # not ours to signal; on macOS also: ended, not reaped yet
+            sig = 0  # from now on only look
+            time.sleep(0.05)
+    return False
 
 
 def run(cli, dns, logins, conf, upstream):
@@ -414,7 +431,8 @@ def run(cli, dns, logins, conf, upstream):
     out = tempfile.TemporaryFile()  # the child's output: only shown when it fails, never kept
     try:
         child = subprocess.Popen([cli, "serve", f"--https={port}", f"http://127.0.0.1:{gate_port}"],
-                                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+                                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                 env=_cli_env(), start_new_session=True)  # own group, for _stop
         # the child's pid first: `remote stop` can then find it even if we are killed right now
         state = {"pid": os.getpid(), "child_pid": child.pid, "https_port": port,
                  "gate_port": gate_port, "upstream_port": upstream}
@@ -457,7 +475,7 @@ def run(cli, dns, logins, conf, upstream):
             # no idle sleep on AC power while we run; a closed lid still sleeps
             awake = subprocess.Popen(["caffeinate", "-s", "-w", str(os.getpid())],
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL)
+                                     stderr=subprocess.DEVNULL, start_new_session=True)
         ends = time.monotonic() + conf["hours"] * 3600 if conf["hours"] else None
         check_at, fails = time.monotonic() + CHECK_EVERY, 0
         while not stop.wait(min(1, CHECK_EVERY)):
@@ -484,9 +502,9 @@ def run(cli, dns, logins, conf, upstream):
         print(f"ERROR: {e}", file=sys.stderr, flush=True)
         return 1
     finally:
-        _stop(child)
+        if _stop(child):
+            _drop_state()  # else it stays: `remote stop` needs it to find what is left
         _stop(awake)
-        _drop_state()
         gate.shutdown()
         gate.server_close()
         audit.write("stop", reason=why[0] if why else "error")

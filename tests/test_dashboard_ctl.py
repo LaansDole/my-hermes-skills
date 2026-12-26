@@ -4,7 +4,11 @@
 Run:  python3 -m unittest -v tests.test_dashboard_ctl
 """
 
+import contextlib
 import http.client
+import importlib.util
+import io
+import itertools
 import json
 import os
 import re
@@ -17,6 +21,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import tests.test_dashboard_remote as tr  # as a module: its test classes are not collected twice
 
@@ -75,6 +80,7 @@ class RemoteCtlTest(tr.FakeTailscale, unittest.TestCase):
         self.state = self.home / "scripts" / ".slack-dashboard-remote.json"
         self.env = self.clean_env(self.home)
         self.port = str(free_port())
+        self.addCleanup(self.kill_serves)
         self.addCleanup(self.ctl, "stop")
 
     def ctl(self, *args, **env):
@@ -92,6 +98,32 @@ class RemoteCtlTest(tr.FakeTailscale, unittest.TestCase):
 
     def mappings(self):
         return [k for s in tr.remote._sections(self.world()["serve"]) for k in s.get("Web", {})]
+
+    def serves(self):
+        """The pid of every live foreground `tailscale serve` of this test, wrapper scripts too."""
+        r = subprocess.run(["ps", "-Aww", "-o", "pid=", "-o", "command="], capture_output=True,
+                           encoding="utf-8", errors="replace", timeout=10, check=True)
+        return [int(l.split()[0]) for l in r.stdout.splitlines()
+                if str(self.ts) in l and " serve --https=" in l]
+
+    def kill_serves(self):
+        for pid in self.serves():
+            os.kill(pid, signal.SIGKILL)
+
+    def wrap_cli(self):
+        """`tailscale` becomes a shell script that runs the real program without `exec`."""
+        real = self.bin / "tailscale-real"
+        os.rename(self.cli, real)
+        Path(self.cli).write_text(f'#!/bin/sh\n"{real}" "$@"\nexit $?\n')
+        os.chmod(self.cli, 0o755)
+
+    def ctl_module(self):
+        """dashboard_ctl.py loaded into this process, on this test's HERMES_HOME."""
+        spec = importlib.util.spec_from_file_location("dashboard_ctl_under_test", CTL)
+        module = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(os.environ, {"HERMES_HOME": str(self.home)}):
+            spec.loader.exec_module(module)
+        return module
 
     def test_remote_lifecycle(self):
         r = self.ctl("remote", "status")
@@ -185,6 +217,67 @@ class RemoteCtlTest(tr.FakeTailscale, unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(self.gone(st["child_pid"]))
         self.assertEqual(self.mappings(), [tr.NAME + ":443"])
+
+    def test_stop_ends_the_program_behind_a_wrapper_script(self):
+        self.wrap_cli()
+        self.world(slow_bye=1)  # the script is gone at once, the real program a second later
+        self.assertEqual(self.ctl("remote", "start").returncode, 0)
+        self.assertEqual(len(self.serves()), 2)  # the script and the real program
+        r = self.ctl("remote", "stop")
+        self.assertEqual(self.serves(), [])  # looked up right after "stopped", without a wait
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "remote access stopped"))
+        self.assertEqual(self.mappings(), [])
+        self.assertEqual(self.ctl("remote", "start").returncode, 0)  # the HTTPS port is free again
+
+    def test_stop_after_sigkill_of_the_gate_behind_a_wrapper_script(self):
+        self.wrap_cli()
+        self.world(slow_bye=1)
+        self.assertEqual(self.ctl("remote", "start").returncode, 0)
+        st = json.loads(self.state.read_text())
+        os.kill(st["pid"], signal.SIGKILL)
+        self.assertTrue(self.gone(st["pid"]))
+        os.kill(st["child_pid"], signal.SIGKILL)  # the script too: only the real program is left
+        self.assertTrue(self.gone(st["child_pid"]))
+        self.assertEqual(len(self.serves()), 1)
+        r = self.ctl("remote", "status")
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("left behind", r.stdout)
+        r = self.ctl("remote", "stop")
+        self.assertEqual(self.serves(), [])
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "remote access stopped"))
+        self.assertEqual(self.mappings(), [])
+
+    def test_gate_ends_the_program_when_its_wrapper_script_dies(self):
+        self.wrap_cli()
+        self.assertEqual(self.ctl("remote", "start").returncode, 0)
+        st = json.loads(self.state.read_text())
+        os.kill(st["child_pid"], signal.SIGKILL)
+        self.assertTrue(self.gone(st["pid"]))  # the gate stops by itself
+        self.assertEqual(self.serves(), [])
+        self.assertEqual(self.mappings(), [])
+
+    def test_stop_that_cannot_end_serve_says_so(self):
+        """For example a wrapper that runs `sudo tailscale`: not ours to signal."""
+        left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "serve",
+                                 "--https=443", "http://127.0.0.1:5"])
+        self.addCleanup(lambda: (left.kill(), left.wait()))
+        self.state.parent.mkdir(parents=True)
+        self.state.write_text(json.dumps({"pid": 0, "child_pid": left.pid, "https_port": 443,
+                                          "gate_port": 5, "url": tr.ORIGIN, "mode": "view"}))
+        ctl, out = self.ctl_module(), io.StringIO()
+        for args in (["remote", "stop"], ["stop", "--port", self.port]):
+            with mock.patch.object(ctl.os, "kill", side_effect=PermissionError), \
+                    mock.patch.object(ctl.time, "monotonic", side_effect=itertools.count()), \
+                    contextlib.redirect_stdout(out):
+                self.assertNotEqual(ctl.main(args), 0, args)
+            self.assertNotIn("remote access stopped", out.getvalue())
+            self.assertNotIn("remote access off", out.getvalue())
+            self.assertIn(f"pid {left.pid}", out.getvalue())
+            self.assertTrue(self.state.exists())  # a later `remote stop` can still find it
+        r = self.ctl("remote", "stop")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "remote access stopped"))
+        self.assertIsNotNone(left.wait(5))
+        self.assertFalse(self.state.exists())
 
     def test_plain_stop_also_stops_remote(self):
         self.assertEqual(self.ctl("remote", "start").returncode, 0)

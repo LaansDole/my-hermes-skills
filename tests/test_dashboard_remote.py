@@ -376,7 +376,8 @@ class AuditTest(GateBase):
 
 # Reads its answers from world.json, appends its argv to calls.jsonl. A foreground `serve` adds
 # its mapping to the serve config (under Foreground, or at the top with "flat") and takes only
-# that mapping away on SIGTERM / SIGINT.
+# that mapping away on SIGTERM / SIGINT ("slow_bye": after that many seconds). With "mac_app" it
+# is the binary inside Tailscale.app: the CLI only with TAILSCALE_BE_CLI or signs of a shell.
 FAKE_TS = "#!" + sys.executable + r'''
 import json, os, signal, sys, time
 D = %r
@@ -392,6 +393,9 @@ a = sys.argv[1:]
 with open(os.path.join(D, "calls.jsonl"), "a") as f:
     f.write(json.dumps(a) + "\n")
 w = world()
+if w.get("mac_app") and not {"TAILSCALE_BE_CLI", "SHLVL", "TERM", "TERM_PROGRAM", "PS1"} & set(os.environ):
+    sys.stderr.write("The Tailscale GUI failed to start\n")
+    sys.exit(1)
 if a == ["status", "--json"]:
     sys.stdout.write(w["status"] if isinstance(w["status"], str) else json.dumps(w["status"]))
     sys.exit(w.get("status_exit", 0))
@@ -412,6 +416,7 @@ if len(a) == 3 and a[0] == "serve" and a[1].startswith("--https=") and a[2].star
         s.setdefault("Web", {})[key] = {"Handlers": {"/": {"Proxy": a[2]}}}
         put(w)
     def bye(*_):
+        time.sleep(world().get("slow_bye", 0))
         w = world()
         if w.get("flat"):
             w["serve"].get("TCP", {}).pop(a[1][8:], None)
@@ -695,6 +700,17 @@ class LifecycleTest(FakeTailscale, unittest.TestCase):
         for secret in (LOGIN, "example.com", NAME):
             self.assertNotIn(secret, log)
         self.assertNotIn(LOGIN, json.dumps(st))
+
+    def test_mac_app_binary_works_without_a_shell(self):
+        """launchd runs the Hermes gateway: no SHLVL or TERM tells the app binary to be the CLI."""
+        self.world(mac_app=True)
+        for k in ("TAILSCALE_BE_CLI", "SHLVL", "TERM", "TERM_PROGRAM", "PS1"):
+            self.env.pop(k, None)
+        p = self.gate()
+        self.up(p)
+        self.assertEqual(self.serving(), [NAME + ":443"])
+        p.send_signal(signal.SIGTERM)
+        self.ended(p, 0, "signal")
 
     def test_mapping_at_the_top_level_and_full_mode(self):
         self.world(flat=True)
