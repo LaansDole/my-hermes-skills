@@ -43,6 +43,9 @@ class GateBase(td.TriageBase, td.HttpBase):
 
     def setUp(self):
         super().setUp()
+        for k in list(os.environ):  # nothing of the real setup; Base's patch.dict restores it
+            if k.startswith("SLACK_") and k not in ("SLACK_DASHBOARD_RETENTION_DAYS", "SLACK_REVIEW_STATE"):
+                os.environ.pop(k)
         self.seen = []  # (method, path, headers) of every request that reached the dashboard
         allowed = td.dash.Handler._allowed
 
@@ -451,6 +454,14 @@ class FakeTailscale:
         self.cli = str(self.bin / "tailscale")
         self.world(status=status_json(), serve={})
 
+    def clean_env(self, home):
+        """For child processes: nothing of the real Slack / Hermes setup, only the fake CLI."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("SLACK_", "HERMES_"))}
+        env.update(HERMES_HOME=str(home), HERMES_DOTENV=str(home / ".env"),
+                   HERMES_BIN=str(self.ts / "no-hermes"), SLACK_DASHBOARD_RETENTION_DAYS="0",
+                   SLACK_DASHBOARD_TAILSCALE_BIN=self.cli, PATH=f"{self.bin}:/usr/bin:/bin")
+        return env
+
     def world(self, **change):
         path = self.ts / "world.json"
         w = {**(json.loads(path.read_text()) if path.exists() else {}), **change}
@@ -482,7 +493,7 @@ class PreflightTest(FakeTailscale, unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         for k in list(os.environ):
-            if k.startswith("SLACK_DASHBOARD_"):
+            if k.startswith("SLACK_"):
                 os.environ.pop(k)
 
     def refused(self, *words, **change):
@@ -612,10 +623,7 @@ class LifecycleTest(FakeTailscale, unittest.TestCase):
         self.home = self.ts / "home"
         self.state = self.home / "scripts" / ".slack-dashboard-remote.json"
         self.log = self.home / "logs" / "slack-dashboard-remote.log"
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("SLACK_DASHBOARD_")}
-        self.env.update(HERMES_HOME=str(self.home), HERMES_DOTENV=str(self.home / ".env"),
-                        SLACK_DASHBOARD_TAILSCALE_BIN=self.cli,
-                        PATH=f"{self.bin}:/usr/bin:/bin")
+        self.env = self.clean_env(self.home)
 
     def gate(self, check_every=60, map_wait=5, **env):
         p = subprocess.Popen([sys.executable, "-c", RUNNER % (str(SCRIPT), check_every, map_wait),

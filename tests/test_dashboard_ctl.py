@@ -7,6 +7,7 @@ Run:  python3 -m unittest -v tests.test_dashboard_ctl
 import http.client
 import json
 import os
+import re
 import signal
 import socket
 import stat
@@ -72,9 +73,7 @@ class RemoteCtlTest(tr.FakeTailscale, unittest.TestCase):
         self.home = self.ts / "home"
         (self.home / "cron").mkdir(parents=True)
         self.state = self.home / "scripts" / ".slack-dashboard-remote.json"
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("SLACK_DASHBOARD_")}
-        self.env.update(HERMES_HOME=str(self.home), HERMES_DOTENV=str(self.home / ".env"),
-                        SLACK_DASHBOARD_TAILSCALE_BIN=self.cli, PATH=f"{self.bin}:/usr/bin:/bin")
+        self.env = self.clean_env(self.home)
         self.port = str(free_port())
         self.addCleanup(self.ctl, "stop")
 
@@ -116,6 +115,14 @@ class RemoteCtlTest(tr.FakeTailscale, unittest.TestCase):
         self.assertEqual(resp.status, 200)
         self.assertIn(b"Slack mention watch", page)
         self.assertIn(b'data-remote="view"', page)
+        token = re.search(rb'name="?csrf"? content="([^"]+)"', page)[1].decode()
+        for origin, want in ((tr.ORIGIN, 400), ("https://evil.example", 403)):  # 400: unknown key
+            c = http.client.HTTPConnection("127.0.0.1", st["gate_port"], timeout=10)
+            c.request("POST", "/api/triage", body=json.dumps({"key": "nope", "note": "slack words"}),
+                      headers={"Host": tr.NAME, "Tailscale-User-Login": tr.LOGIN, "Origin": origin,
+                               "X-CSRF-Token": token})
+            self.assertEqual(c.getresponse().status, want)
+            c.close()
         r = self.ctl("remote", "start")  # idempotent: no second gate, no second serve
         self.assertEqual(r.returncode, 0)
         self.assertIn("already on: " + tr.ORIGIN, r.stdout)
@@ -125,10 +132,11 @@ class RemoteCtlTest(tr.FakeTailscale, unittest.TestCase):
         self.assertIn(tr.ORIGIN, r.stdout)
         self.assertIn("since " + st["started"], r.stdout)
         self.assertIn("view + Done", r.stdout)
-        # nothing the control or the gate wrote names the login
+        # nothing the control or the gate wrote holds the login, the CSRF token or request text
         for f in (self.state, self.home / "logs" / "slack-dashboard-remote.log",
                   self.home / "logs" / "slack-dashboard-remote.out"):
-            self.assertNotIn(tr.LOGIN, f.read_text(), f)
+            for secret in (tr.LOGIN, token, "slack words"):
+                self.assertNotIn(secret, f.read_text(), f)
             self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o600, f)
         r = self.ctl("remote", "stop")
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "remote access stopped"))
