@@ -453,6 +453,20 @@ custom properties in `dashboard.py` equal the frontmatter of this file.
 - **States:** loading shows skeleton lines (2px radius), not spinners. Empty and error states are
   explicit sentences, never blank areas.
 
+## Icon
+
+A light @ on an indigo tile: the sign people type to mention someone. One shape, two colours, both
+from the light theme: the tile is `fill` (#4149a8), the mark `on-fill` (#f0f2f7), 6.83:1. The tile
+is the same in light and dark, because the mark needs only its own tile to be readable.
+
+- `scripts/apple-touch-icon.png`: 180x180, opaque, full bleed, square corners (iOS rounds them).
+  The mark takes about two thirds of the width.
+- `scripts/favicon.png`: 32x32, served as `/favicon.ico`, rounded tile with transparent corners.
+  The mark is larger here, so it stays readable at 16px.
+- Both are drawn by `scripts/make_icons.py` (Python stdlib only). Change the colours or the shape
+  there, run it, look at the result at 16px, and commit the two files.
+- Not the Slack logo or its colours, and no unread count or badge.
+
 ## Motion
 
 Motion is used only for state: 150ms ease-out on background, border, colour and focus, and 200ms

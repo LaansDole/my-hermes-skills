@@ -183,7 +183,7 @@
   <div class="page-head">
     <h1>Changelog</h1>
     <p class="lede">
-      45 entries across 19 skills, newest first, from each skill's <code>CHANGELOG.md</code>.
+      46 entries across 19 skills, newest first, from each skill's <code>CHANGELOG.md</code>.
       Every push that bumps a version is also published as a
       <a href="https://github.com/LaansDole/my-hermes-skills/releases" target="_blank" rel="noopener">GitHub release</a>.
     </p>
@@ -193,6 +193,11 @@
     <section class="month" aria-labelledby="m-december-2026">
       <h2 id="m-december-2026">December 2026</h2>
       <ol class="rows">
+        <li class="cl-row" id="slack-mention-watch-2.21.0">
+          <time class="r-date sc" datetime="2026-12-27">27 Dec</time>
+          <p class="cl-skill"><a href="index.html#entry-slack-mention-watch">slack-mention-watch</a><span class="sc">v2.21.0</span></p>
+          <div class="cl-changes"><p class="cl-kind">Added</p><ul><li>The dashboard page has its own icon, a light @ on indigo. Safari on an iPhone shows it for a bookmark or a Home Screen icon in place of the letter "S", and browser tabs show a small version. To get it, run <code>dashboard_ctl.py stop</code>, then <code>remote start</code> (or <code>start</code>). If the old icon stays, delete the bookmark and add it again.</li><li><code>scripts/make_icons.py</code> draws both icon files (Python stdlib only).</li></ul><p class="cl-kind">Changed</p><ul><li>The dashboard and the gate serve two more paths, <code>/apple-touch-icon.png</code> and <code>/favicon.ico</code>. The gate asks for your Tailscale login there too. The page's content policy now allows images from the dashboard itself, which browsers need for the icons, and from nowhere else.</li></ul></div>
+        </li>
         <li class="cl-row" id="slack-mention-watch-2.20.1">
           <time class="r-date sc" datetime="2026-12-27">27 Dec</time>
           <p class="cl-skill"><a href="index.html#entry-slack-mention-watch">slack-mention-watch</a><span class="sc">v2.20.1</span></p>

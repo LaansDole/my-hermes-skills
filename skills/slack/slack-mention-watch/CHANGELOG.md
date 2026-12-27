@@ -2,6 +2,20 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:` in SKILL.md and add a matching section; the release workflow publishes it.
 
+## [2.21.0] - 2026-12-27
+
+### Added
+- The dashboard page has its own icon, a light @ on indigo. Safari on an iPhone shows it for a
+  bookmark or a Home Screen icon in place of the letter "S", and browser tabs show a small version.
+  To get it, run `dashboard_ctl.py stop`, then `remote start` (or `start`). If the old icon stays,
+  delete the bookmark and add it again.
+- `scripts/make_icons.py` draws both icon files (Python stdlib only).
+
+### Changed
+- The dashboard and the gate serve two more paths, `/apple-touch-icon.png` and `/favicon.ico`.
+  The gate asks for your Tailscale login there too. The page's content policy now allows images
+  from the dashboard itself, which browsers need for the icons, and from nowhere else.
+
 ## [2.20.1] - 2026-12-27
 
 ### Fixed

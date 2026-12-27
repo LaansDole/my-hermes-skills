@@ -1,7 +1,7 @@
 ---
 name: slack-mention-watch
 description: Use when the user asks about Slack pings, mentions or what they missed, wants @mention alerts or a triaged digest while away, or asks to start/stop/open the mention dashboard (local UI server, or on a phone over Tailscale); can opt-in auto-react (:eyes: to questions, :raised_hands: to thanks) and opt-in start a background read-only review agent for PRs it is asked to review.
-version: 2.20.1
+version: 2.21.0
 author: LaansDole
 license: MIT
 metadata:
@@ -866,6 +866,8 @@ On the phone:
 
 1. Install the Tailscale app and sign in with the same account as the Mac.
 2. Switch Tailscale on. It must be on whenever you open the page.
+3. Bookmark the page or add it to the Home Screen; its icon is a light @ on indigo. If an older
+   bookmark keeps the letter "S", delete it and add it again.
 
 ### Quick commands
 
