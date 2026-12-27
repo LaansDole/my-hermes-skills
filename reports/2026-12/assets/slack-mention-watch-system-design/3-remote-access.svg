@@ -1,0 +1,198 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1035" height="1280" viewBox="0 0 1035 1280" font-family="'DejaVu Sans Mono', 'Menlo', 'Consolas', 'Liberation Mono', 'Courier New', monospace" font-size="14px">
+  <title>Remote access: trust boundaries and the checks in order</title>
+  <defs>
+    <marker id="r5f85c196-arrow-333333" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#333333"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1035" height="1280" fill="#ffffff"/>
+  <path d="M136 40 H436 a8 8 0 0 1 8 8 V170 a8 8 0 0 1 -8 8 H136 a8 8 0 0 1 -8 -8 V48 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#8c8c8c"/>
+  <g font-size="18px">
+  <text x="142" y="72.3" fill="#000000" font-weight="bold" text-anchor="start">Your tailnet</text>
+  </g>
+  <path d="M150 88 H422 a8 8 0 0 1 8 8 V156 a8 8 0 0 1 -8 8 H150 a8 8 0 0 1 -8 -8 V96 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="286" y="120.3" fill="#000000" font-weight="bold" text-anchor="middle">Phone browser</text>
+  <text x="286" y="144.3" fill="#000000" text-anchor="middle">Tailscale on, your login</text>
+  </g>
+  <path d="M48 246 H987 a8 8 0 0 1 8 8 V1232 a8 8 0 0 1 -8 8 H48 a8 8 0 0 1 -8 -8 V254 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#8c8c8c"/>
+  <g font-size="18px">
+  <text x="54" y="1220.3" fill="#000000" font-weight="bold" text-anchor="start">This Mac, everything on 127.0.0.1</text>
+  </g>
+  <path d="M172 260 H400 a8 8 0 0 1 8 8 V352 a8 8 0 0 1 -8 8 H172 a8 8 0 0 1 -8 -8 V268 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="286" y="292.3" fill="#000000" font-weight="bold" text-anchor="middle">tailscale serve</text>
+  <text x="286" y="316.3" fill="#000000" text-anchor="middle">ends TLS, sets</text>
+  <text x="286" y="340.3" fill="#000000" text-anchor="middle">Tailscale-User-Login</text>
+  </g>
+  <path d="M62 420 H510 a8 8 0 0 1 8 8 V793 a8 8 0 0 1 -8 8 H62 a8 8 0 0 1 -8 -8 V428 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <clipPath id="r5f85c196-table-mac.gate"><path d="M62 420 H510 a8 8 0 0 1 8 8 V793 a8 8 0 0 1 -8 8 H62 a8 8 0 0 1 -8 -8 V428 a8 8 0 0 1 8 -8 Z"/></clipPath>
+  <rect x="54" y="420" width="464" height="48" fill="#000000" fill-opacity="0.18" clip-path="url(#r5f85c196-table-mac.gate)"/>
+  <path d="M62 420 H510 a8 8 0 0 1 8 8 V793 a8 8 0 0 1 -8 8 H62 a8 8 0 0 1 -8 -8 V428 a8 8 0 0 1 8 -8 Z" fill="none" stroke="#000000" stroke-width="1"/>
+  <line x1="54" y1="468" x2="518" y2="468" stroke="#000000" stroke-width="1"/>
+  <line x1="54" y1="498" x2="518" y2="498" stroke="#000000" stroke-width="1"/>
+  <g font-size="18px">
+  <text x="286" y="452.3" fill="#000000" font-weight="bold" text-anchor="middle">dashboard_remote.py: the gate</text>
+  </g>
+  <path d="M54 468 H518 V498 H54 Z" fill="none" stroke="none"/>
+
+  <g font-size="18px">
+  <text x="68" y="489.3" fill="#666666" text-anchor="start">check, in this order</text>
+  </g>
+  <g font-size="18px">
+  <text x="417" y="489.3" fill="#666666" text-anchor="start">if not</text>
+  </g>
+  <path d="M54 498 H518 V528 H54 Z" fill="none" stroke="none"/>
+
+  <g font-size="18px">
+  <text x="68" y="519.3" fill="#000000" text-anchor="start">Host is exactly this Mac's name</text>
+  </g>
+  <g font-size="18px">
+  <text x="417" y="519.3" fill="#000000" text-anchor="start">403</text>
+  </g>
+  <path d="M54 528 H518 V558 H54 Z" fill="none" stroke="none"/>
+
+  <g font-size="18px">
+  <text x="68" y="549.3" fill="#000000" text-anchor="start">Not through Funnel</text>
+  </g>
+  <g font-size="18px">
+  <text x="417" y="549.3" fill="#000000" text-anchor="start">403</text>
+  </g>
+  <path d="M54 558 H518 V588 H54 Z" fill="none" stroke="none"/>
+
+  <g font-size="18px">
+  <text x="68" y="579.3" fill="#000000" text-anchor="start">One login header, on the list</text>
+  </g>
+  <g font-size="18px">
+  <text x="417" y="579.3" fill="#000000" text-anchor="start">403</text>
+  </g>
+  <path d="M54 588 H518 V618 H54 Z" fill="none" stroke="none"/>
+
+  <g font-size="18px">
+  <text x="68" y="609.3" fill="#000000" text-anchor="start">Plain Content-Length only</text>
+  </g>
+  <g font-size="18px">
+  <text x="417" y="609.3" fill="#000000" text-anchor="start">400</text>
+  </g>
+  <path d="M54 618 H518 V648 H54 Z" fill="none" stroke="none"/>
+
+  <g font-size="18px">
+  <text x="68" y="639.3" fill="#000000" text-anchor="start">Path is on the route list</text>
+  </g>
+  <g font-size="18px">
+  <text x="417" y="639.3" fill="#000000" text-anchor="start">404</text>
+  </g>
+  <path d="M54 648 H518 V678 H54 Z" fill="none" stroke="none"/>
+
+  <g font-size="18px">
+  <text x="68" y="669.3" fill="#000000" text-anchor="start">Not sent by another site</text>
+  </g>
+  <g font-size="18px">
+  <text x="417" y="669.3" fill="#000000" text-anchor="start">403</text>
+  </g>
+  <path d="M54 678 H518 V708 H54 Z" fill="none" stroke="none"/>
+
+  <g font-size="18px">
+  <text x="68" y="699.3" fill="#000000" text-anchor="start">Printable query, right method</text>
+  </g>
+  <g font-size="18px">
+  <text x="417" y="699.3" fill="#000000" text-anchor="start">400, 405</text>
+  </g>
+  <path d="M54 708 H518 V738 H54 Z" fill="none" stroke="none"/>
+
+  <g font-size="18px">
+  <text x="68" y="729.3" fill="#000000" text-anchor="start">POST: Origin is this address</text>
+  </g>
+  <g font-size="18px">
+  <text x="417" y="729.3" fill="#000000" text-anchor="start">403</text>
+  </g>
+  <path d="M54 738 H518 V768 H54 Z" fill="none" stroke="none"/>
+
+  <g font-size="18px">
+  <text x="68" y="759.3" fill="#000000" text-anchor="start">Follow-up, pause: switched on</text>
+  </g>
+  <g font-size="18px">
+  <text x="417" y="759.3" fill="#000000" text-anchor="start">403</text>
+  </g>
+  <path d="M54 768 H518 V798 H54 Z" fill="none" stroke="none"/>
+
+  <g font-size="18px">
+  <text x="68" y="789.3" fill="#000000" text-anchor="start">Body complete, at most 64 KiB</text>
+  </g>
+  <g font-size="18px">
+  <text x="417" y="789.3" fill="#000000" text-anchor="start">413, 400</text>
+  </g>
+  <path d="M62 873 H510 a8 8 0 0 1 8 8 V1036 a8 8 0 0 1 -8 8 H62 a8 8 0 0 1 -8 -8 V881 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <clipPath id="r5f85c196-table-mac.dash"><path d="M62 873 H510 a8 8 0 0 1 8 8 V1036 a8 8 0 0 1 -8 8 H62 a8 8 0 0 1 -8 -8 V881 a8 8 0 0 1 8 -8 Z"/></clipPath>
+  <rect x="54" y="873" width="464" height="48" fill="#000000" fill-opacity="0.18" clip-path="url(#r5f85c196-table-mac.dash)"/>
+  <path d="M62 873 H510 a8 8 0 0 1 8 8 V1036 a8 8 0 0 1 -8 8 H62 a8 8 0 0 1 -8 -8 V881 a8 8 0 0 1 8 -8 Z" fill="none" stroke="#000000" stroke-width="1"/>
+  <line x1="54" y1="921" x2="518" y2="921" stroke="#000000" stroke-width="1"/>
+  <line x1="54" y1="951" x2="518" y2="951" stroke="#000000" stroke-width="1"/>
+  <g font-size="18px">
+  <text x="286" y="905.3" fill="#000000" font-weight="bold" text-anchor="middle">dashboard.py</text>
+  </g>
+  <path d="M70.5 921 H501.5 V951 H70.5 Z" fill="none" stroke="none"/>
+
+  <g font-size="18px">
+  <text x="84.5" y="942.3" fill="#666666" text-anchor="start">check, in this order</text>
+  </g>
+  <g font-size="18px">
+  <text x="422.5" y="942.3" fill="#666666" text-anchor="start">if not</text>
+  </g>
+  <path d="M70.5 951 H501.5 V981 H70.5 Z" fill="none" stroke="none"/>
+
+  <g font-size="18px">
+  <text x="84.5" y="972.3" fill="#000000" text-anchor="start">Host is loopback</text>
+  </g>
+  <g font-size="18px">
+  <text x="422.5" y="972.3" fill="#000000" text-anchor="start">403</text>
+  </g>
+  <path d="M70.5 981 H501.5 V1011 H70.5 Z" fill="none" stroke="none"/>
+
+  <g font-size="18px">
+  <text x="84.5" y="1002.3" fill="#000000" text-anchor="start">POST: CSRF token of the page</text>
+  </g>
+  <g font-size="18px">
+  <text x="422.5" y="1002.3" fill="#000000" text-anchor="start">403</text>
+  </g>
+  <path d="M70.5 1011 H501.5 V1041 H70.5 Z" fill="none" stroke="none"/>
+
+  <g font-size="18px">
+  <text x="84.5" y="1032.3" fill="#000000" text-anchor="start">API call not from another site</text>
+  </g>
+  <g font-size="18px">
+  <text x="422.5" y="1032.3" fill="#000000" text-anchor="start">403</text>
+  </g>
+  <path d="M118 1092 H454 a8 8 0 0 1 8 8 V1184 a8 8 0 0 1 -8 8 H118 a8 8 0 0 1 -8 -8 V1100 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="286" y="1124.3" fill="#000000" font-weight="bold" text-anchor="middle">What it can then do</text>
+  <text x="286" y="1148.3" fill="#000000" text-anchor="middle">read Slack text, start agents,</text>
+  <text x="286" y="1172.3" fill="#000000" text-anchor="middle">pause the cron job</text>
+  </g>
+  <path d="M658 920.5 H973 a8 8 0 0 1 8 8 V988.5 a8 8 0 0 1 -8 8 H658 a8 8 0 0 1 -8 -8 V928.5 a8 8 0 0 1 8 -8 Z" fill="#e6e6e6" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="815.5" y="952.8" fill="#000000" text-anchor="middle"><tspan font-weight="bold">Any program on this Mac</tspan>,</text>
+  <text x="815.5" y="976.8" fill="#000000" text-anchor="middle">also of another user account</text>
+  </g>
+  <line x1="286" y1="164" x2="286" y2="260" stroke="#333333" stroke-width="1.6" marker-end="url(#r5f85c196-arrow-333333)"/>
+  <rect x="179" y="200.5" width="214" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="286" y="217.95" fill="#000000" text-anchor="middle">HTTPS over WireGuard</text>
+  </g>
+  <line x1="286" y1="360" x2="286" y2="420" stroke="#333333" stroke-width="1.6" marker-end="url(#r5f85c196-arrow-333333)"/>
+  <rect x="173.5" y="378.5" width="225" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="286" y="395.95" fill="#000000" text-anchor="middle">loopback, random port</text>
+  </g>
+  <line x1="286" y1="801" x2="286" y2="873" stroke="#333333" stroke-width="1.6" marker-end="url(#r5f85c196-arrow-333333)"/>
+  <rect x="122.5" y="825.5" width="327" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="286" y="842.95" fill="#000000" text-anchor="middle">new headers, mode: view or full</text>
+  </g>
+  <line x1="286" y1="1044" x2="286" y2="1092" stroke="#333333" stroke-width="1.6" marker-end="url(#r5f85c196-arrow-333333)"/>
+  <line x1="650" y1="958.5" x2="518" y2="958.5" stroke="#333333" stroke-width="1.6" marker-end="url(#r5f85c196-arrow-333333)"/>
+  <rect x="538" y="947" width="92" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="584" y="964.45" fill="#000000" text-anchor="middle">no login</text>
+  </g>
+</svg>

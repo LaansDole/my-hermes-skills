@@ -1,0 +1,38 @@
+// Question: which process writes which file, and what stops two writers?
+diagram  theme: print  title: "State files: who writes, who reads, and the lock"
+default node  text: (size: 18px)
+default edge  text: (size: 17px)
+style b     text: (weight: bold)
+style warn  border: (thickness: 4px)  fill: theme-primary-subtle
+style file  width: 26
+
+node w1 "[b]Cron tick[/b] / watch_mentions.py"  width: 22
+node w2 "[b]Cron tick[/b] / review_spawn.py"  below w1 (gap: 4)  width: 22
+node w3 "[b]Follow-up child[/b] / review_spawn.py"  below w2 (gap: 2)  width: 22
+node w4 "[b]Dashboard threads[/b] / dashboard.py"  below w3 (gap: 4)  width: 22
+node w5 "[b]Gate[/b] / dashboard_remote.py"  below w4 (gap: 4)  width: 22
+node w6 "[b]Control script[/b] / dashboard_ctl.py"  below w5 (gap: 4)  width: 22
+
+node f1 "[b]Watcher state[/b] / last tick, 500 seen keys"  right of w1 (gap: 9)  style: file
+node f2 "[b]Review session table[/b] / no lock, two writers: / a row can be lost"  right of w2 and w3 (gap: 9)  style: file, warn
+node f4 "[b]Triage store[/b] / Done marks, follow-ups. / Thread lock"  right of w4 (gap: 9)  style: file
+node f5 "[b]Gate state[/b] / address, pids"  right of w5 (gap: 9)  style: file
+node f6 "[b]Dashboard pid and port[/b]"  right of w6 (gap: 9)  style: file
+
+node r1 "Dashboard"  right of f1 (gap: 10)  width: 16
+node r2 "Dashboard, / through a child"  right of f2 (gap: 10)  width: 16
+node r4 "Dashboard"  right of f4 (gap: 10)  width: 16
+node r5 "Control script, / one at a time"  right of f5 (gap: 10)  width: 16
+node r6 "Control script"  right of f6 (gap: 10)  width: 16
+
+edge w1 -> f1  "writes"
+edge w2 -> f2  "writes"  straight right
+edge w3 -> f2  "writes"  straight right
+edge w4 -> f4  "writes"
+edge w5 -> f5  "writes"
+edge w6 -> f6  "writes"
+edge f1 -> r1  "read by"
+edge f2 -> r2  "read by"
+edge f4 -> r4  "read by"
+edge f5 -> r5  "read by"
+edge f6 -> r6  "read by"

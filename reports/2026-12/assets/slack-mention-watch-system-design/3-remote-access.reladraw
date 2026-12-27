@@ -1,0 +1,39 @@
+// Question: which boundaries does a request from the phone cross, and what checks it?
+diagram  theme: print  title: "Remote access: trust boundaries and the checks in order"
+default node  text: (size: 18px)
+default edge  text: (size: 17px)  line: (path: square)
+style b      text: (weight: bold)
+style warn   fill: theme-primary-subtle
+style check  shape: table (headings: "check, in this order | if not")
+
+node tail "[b]Your tailnet[/b]" (inside top, align: left)
+node tail.phone "[b]Phone browser[/b] / Tailscale on, your login"
+
+node mac "[b]This Mac, everything on 127.0.0.1[/b]" (inside bottom, align: left)
+node mac.serve "[b]tailscale serve[/b] / ends TLS, sets / Tailscale-User-Login"  below tail.phone (gap: 8)
+
+node mac.gate "[b]dashboard_remote.py: the gate[/b]"  below mac.serve (gap: 5)  style: check
+node mac.gate.a "Host is exactly this Mac's name | 403"
+node mac.gate.b "Not through Funnel | 403"
+node mac.gate.c "One login header, on the list | 403"
+node mac.gate.d "Plain Content-Length only | 400"
+node mac.gate.e "Path is on the route list | 404"
+node mac.gate.f "Not sent by another site | 403"
+node mac.gate.g "Printable query, right method | 400, 405"
+node mac.gate.h "POST: Origin is this address | 403"
+node mac.gate.i "Follow-up, pause: switched on | 403"
+node mac.gate.j "Body complete, at most 64 KiB | 413, 400"
+
+node mac.dash "[b]dashboard.py[/b]"  below mac.gate (gap: 6)  width: mac.gate  style: check
+node mac.dash.a "Host is loopback | 403"
+node mac.dash.b "POST: CSRF token of the page | 403"
+node mac.dash.c "API call not from another site | 403"
+
+node mac.act "[b]What it can then do[/b] / read Slack text, start agents, / pause the cron job"  below mac.dash (gap: 4)
+node mac.local "[b]Any program on this Mac[/b], / also of another user account"  right of mac.dash (gap: 11)  style: warn
+
+edge tail.phone -> mac.serve  "HTTPS over WireGuard"
+edge mac.serve -> mac.gate  "loopback, random port"
+edge mac.gate -> mac.dash  "new headers, mode: view or full"
+edge mac.dash -> mac.act
+edge mac.local -> mac.dash  "no login"

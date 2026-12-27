@@ -388,6 +388,14 @@
   ],
   "reports": [
     {
+      "date": "2026-12-27",
+      "title": "slack-mention-watch: how is it built, and where does its complexity sit?",
+      "slug": "2026-12-27-slack-mention-watch-system-design",
+      "path": "reports/2026-12/2026-12-27-slack-mention-watch-system-design.md",
+      "url": "https://laansdole.github.io/my-hermes-skills/reports/2026-12/2026-12-27-slack-mention-watch-system-design.html",
+      "summary": "The design is sound at its edges and tangled in the middle: Slack access, remote access and file writes are strict, but the modules pass data to each other as text that others parse again. Fix two small defects first (the lost row and the long threads), then replace the text…"
+    },
+    {
       "date": "2026-12-08",
       "title": "MiniMax M4 or GLM-5.4 as the omp smol model on OpenCode Go? Benchmarks, pricing, quota and community reports",
       "slug": "2026-12-08-minimax-m4-vs-glm-5-4-omp-smol",

@@ -1,0 +1,37 @@
+// Question: what are the parts, and which part starts or calls which?
+diagram  theme: print  title: "slack-mention-watch 2.21.0: the parts and how they talk"
+default node  text: (size: 18px)
+default edge  text: (size: 17px)  line: (path: square)
+style b      text: (weight: bold)
+style store  shape: cylinder
+
+node mac "[b]Your Mac, your user account[/b]" (inside bottom, align: left)  padding: 2
+
+node mac.watcher "[b]watch_mentions.py[/b] / finds new / mentions"
+node mac.agent   "[b]Review agent[/b] / omp or claude, / told to read only"  right of mac.watcher (gap: 3)
+node mac.spawn   "[b]review_spawn.py[/b] / digest wrapper"  below mac.watcher (gap: 5)  width: mac.watcher
+node mac.hermes  "[b]Hermes gateway[/b] / scheduler and / digest LLM"  left of mac.watcher (gap: 7)  top even with mac.watcher  bottom even with mac.spawn
+node mac.data    "Hermes data / sessions, / runs, jobs"  below mac.hermes  even with mac.dash  style: store
+node mac.dash    "[b]dashboard.py[/b] / local web page"  below mac.spawn (gap: 6)  width: mac.watcher
+node mac.serve   "[b]tailscale serve[/b] / ends TLS, / adds the login"  right of mac.agent (gap: 3)
+node mac.gate    "[b]dashboard_remote.py[/b] / the gate"  below mac.serve  even with mac.dash
+node mac.ctl     "[b]dashboard_ctl.py[/b] / start and stop"  below mac.dash (gap: 4)
+
+node slack  "[b]Slack[/b]"  above mac (gap: 7)  left even with mac.hermes left  right even with mac.watcher right
+node github "[b]GitHub, Jira[/b]"  even with slack  x even with mac.agent
+node phone  "[b]Your phone[/b]"  even with slack  x even with mac.serve
+
+edge mac.hermes -> slack  "posts the / summary" (at: 2/3)  straight up
+edge mac.watcher -> slack  "searches, / adds a reaction" (at: 2/3)  straight up
+edge mac.agent -> github  "reads PRs" (at: 2/3)  straight up
+edge phone -> mac.serve  "HTTPS in / your tailnet" (at: 1/3)  straight down
+edge mac.hermes -> mac.spawn  "every / 5 min"  straight right  from: right, even with mac.spawn
+edge mac.spawn -> mac.watcher  "runs"
+edge mac.spawn -> mac.agent  "starts"  from: right  to: bottom
+edge mac.hermes -> mac.data  "writes"
+edge mac.dash -> mac.data  "reads"
+edge mac.dash -> mac.spawn  "follow-ups, / session list"
+edge mac.serve -> mac.gate
+edge mac.gate -> mac.dash  "forwards / listed routes"
+edge mac.ctl -> mac.dash  "starts"
+edge mac.ctl -> mac.gate  "starts" (on: longest level)  from: right  to: bottom

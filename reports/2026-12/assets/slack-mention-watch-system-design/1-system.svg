@@ -1,0 +1,148 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="806" viewBox="0 0 1100 806" font-family="'DejaVu Sans Mono', 'Menlo', 'Consolas', 'Liberation Mono', 'Courier New', monospace" font-size="14px">
+  <title>slack-mention-watch 2.21.0: the parts and how they talk</title>
+  <defs>
+    <marker id="r94a8df69-arrow-333333" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#333333"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1100" height="806" fill="#ffffff"/>
+  <path d="M48 176 H1052 a8 8 0 0 1 8 8 V758 a8 8 0 0 1 -8 8 H48 a8 8 0 0 1 -8 -8 V184 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#8c8c8c"/>
+  <g font-size="18px">
+  <text x="64" y="736.3" fill="#000000" font-weight="bold" text-anchor="start">Your Mac, your user account</text>
+  </g>
+  <path d="M336 200 H532 a8 8 0 0 1 8 8 V292 a8 8 0 0 1 -8 8 H336 a8 8 0 0 1 -8 -8 V208 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="434" y="232.3" fill="#000000" font-weight="bold" text-anchor="middle">watch_mentions.py</text>
+  <text x="434" y="256.3" fill="#000000" text-anchor="middle">finds new</text>
+  <text x="434" y="280.3" fill="#000000" text-anchor="middle">mentions</text>
+  </g>
+  <path d="M584 200 H780 a8 8 0 0 1 8 8 V292 a8 8 0 0 1 -8 8 H584 a8 8 0 0 1 -8 -8 V208 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="682" y="232.3" fill="#000000" font-weight="bold" text-anchor="middle">Review agent</text>
+  <text x="682" y="256.3" fill="#000000" text-anchor="middle">omp or claude,</text>
+  <text x="682" y="280.3" fill="#000000" text-anchor="middle">told to read only</text>
+  </g>
+  <path d="M336 360 H532 a8 8 0 0 1 8 8 V428 a8 8 0 0 1 -8 8 H336 a8 8 0 0 1 -8 -8 V368 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="434" y="392.3" fill="#000000" font-weight="bold" text-anchor="middle">review_spawn.py</text>
+  <text x="434" y="416.3" fill="#000000" text-anchor="middle">digest wrapper</text>
+  </g>
+  <path d="M72 200 H236 a8 8 0 0 1 8 8 V428 a8 8 0 0 1 -8 8 H72 a8 8 0 0 1 -8 -8 V208 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="154" y="300.3" fill="#000000" font-weight="bold" text-anchor="middle">Hermes gateway</text>
+  <text x="154" y="324.3" fill="#000000" text-anchor="middle">scheduler and</text>
+  <text x="154" y="348.3" fill="#000000" text-anchor="middle">digest LLM</text>
+  </g>
+  <path d="M80.5 487 A73.5 9 0 0 1 227.5 487 V605 A73.5 9 0 0 1 80.5 605 Z" fill="#ffffff" stroke="#000000"/>
+  <path d="M80.5 487 A73.5 9 0 0 0 227.5 487" fill="none" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="154" y="528.3" fill="#000000" text-anchor="middle">Hermes data</text>
+  <text x="154" y="552.3" fill="#000000" text-anchor="middle">sessions,</text>
+  <text x="154" y="576.3" fill="#000000" text-anchor="middle">runs, jobs</text>
+  </g>
+  <path d="M336 508 H532 a8 8 0 0 1 8 8 V576 a8 8 0 0 1 -8 8 H336 a8 8 0 0 1 -8 -8 V516 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="434" y="540.3" fill="#000000" font-weight="bold" text-anchor="middle">dashboard.py</text>
+  <text x="434" y="564.3" fill="#000000" text-anchor="middle">local web page</text>
+  </g>
+  <path d="M832 200 H1006 a8 8 0 0 1 8 8 V292 a8 8 0 0 1 -8 8 H832 a8 8 0 0 1 -8 -8 V208 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="919" y="232.3" fill="#000000" font-weight="bold" text-anchor="middle">tailscale serve</text>
+  <text x="919" y="256.3" fill="#000000" text-anchor="middle">ends TLS,</text>
+  <text x="919" y="280.3" fill="#000000" text-anchor="middle">adds the login</text>
+  </g>
+  <path d="M810 508 H1028 a8 8 0 0 1 8 8 V576 a8 8 0 0 1 -8 8 H810 a8 8 0 0 1 -8 -8 V516 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="919" y="540.3" fill="#000000" font-weight="bold" text-anchor="middle">dashboard_remote.py</text>
+  <text x="919" y="564.3" fill="#000000" text-anchor="middle">the gate</text>
+  </g>
+  <path d="M341.5 632 H526.5 a8 8 0 0 1 8 8 V700 a8 8 0 0 1 -8 8 H341.5 a8 8 0 0 1 -8 -8 V640 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="434" y="664.3" fill="#000000" font-weight="bold" text-anchor="middle">dashboard_ctl.py</text>
+  <text x="434" y="688.3" fill="#000000" text-anchor="middle">start and stop</text>
+  </g>
+  <path d="M72 40 H532 a8 8 0 0 1 8 8 V84 a8 8 0 0 1 -8 8 H72 a8 8 0 0 1 -8 -8 V48 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="302" y="72.3" fill="#000000" font-weight="bold" text-anchor="middle">Slack</text>
+  </g>
+  <path d="M611 40 H753 a8 8 0 0 1 8 8 V84 a8 8 0 0 1 -8 8 H611 a8 8 0 0 1 -8 -8 V48 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="682" y="72.3" fill="#000000" font-weight="bold" text-anchor="middle">GitHub, Jira</text>
+  </g>
+  <path d="M859 40 H979 a8 8 0 0 1 8 8 V84 a8 8 0 0 1 -8 8 H859 a8 8 0 0 1 -8 -8 V48 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="919" y="72.3" fill="#000000" font-weight="bold" text-anchor="middle">Your phone</text>
+  </g>
+  <line x1="154" y1="200" x2="154" y2="92" stroke="#333333" stroke-width="1.6" marker-end="url(#r94a8df69-arrow-333333)"/>
+  <rect x="103" y="105" width="102" height="46" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="154" y="122.45" fill="#000000" text-anchor="middle">posts the</text>
+  <text x="154" y="145.45" fill="#000000" text-anchor="middle">summary</text>
+  </g>
+  <line x1="434" y1="200" x2="434" y2="92" stroke="#333333" stroke-width="1.6" marker-end="url(#r94a8df69-arrow-333333)"/>
+  <rect x="352.5" y="105" width="163" height="46" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="434" y="122.45" fill="#000000" text-anchor="middle">searches,</text>
+  <text x="434" y="145.45" fill="#000000" text-anchor="middle">adds a reaction</text>
+  </g>
+  <line x1="682" y1="200" x2="682" y2="92" stroke="#333333" stroke-width="1.6" marker-end="url(#r94a8df69-arrow-333333)"/>
+  <rect x="631" y="116.5" width="102" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="682" y="133.95" fill="#000000" text-anchor="middle">reads PRs</text>
+  </g>
+  <line x1="919" y1="92" x2="919" y2="200" stroke="#333333" stroke-width="1.6" marker-end="url(#r94a8df69-arrow-333333)"/>
+  <rect x="852.5" y="105" width="133" height="46" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="919" y="122.45" fill="#000000" text-anchor="middle">HTTPS in</text>
+  <text x="919" y="145.45" fill="#000000" text-anchor="middle">your tailnet</text>
+  </g>
+  <line x1="244" y1="398" x2="328" y2="398" stroke="#333333" stroke-width="1.6" marker-end="url(#r94a8df69-arrow-333333)"/>
+  <rect x="255.5" y="375" width="61" height="46" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="286" y="392.45" fill="#000000" text-anchor="middle">every</text>
+  <text x="286" y="415.45" fill="#000000" text-anchor="middle">5 min</text>
+  </g>
+  <line x1="434" y1="360" x2="434" y2="300" stroke="#333333" stroke-width="1.6" marker-end="url(#r94a8df69-arrow-333333)"/>
+  <rect x="408.5" y="318.5" width="51" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="434" y="335.95" fill="#000000" text-anchor="middle">runs</text>
+  </g>
+  <path d="M 540 398 L 682 398 L 682 300" fill="none" stroke="#333333" stroke-width="1.6" marker-end="url(#r94a8df69-arrow-333333)"/>
+  <rect x="624" y="386.5" width="72" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="660" y="403.95" fill="#000000" text-anchor="middle">starts</text>
+  </g>
+  <line x1="154" y1="436" x2="154" y2="478" stroke="#333333" stroke-width="1.6" marker-end="url(#r94a8df69-arrow-333333)"/>
+  <rect x="118" y="445.5" width="72" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="154" y="462.95" fill="#000000" text-anchor="middle">writes</text>
+  </g>
+  <line x1="328" y1="546" x2="227.5" y2="546" stroke="#333333" stroke-width="1.6" marker-end="url(#r94a8df69-arrow-333333)"/>
+  <rect x="247.25" y="534.5" width="61" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="277.75" y="551.95" fill="#000000" text-anchor="middle">reads</text>
+  </g>
+  <line x1="434" y1="508" x2="434" y2="436" stroke="#333333" stroke-width="1.6" marker-end="url(#r94a8df69-arrow-333333)"/>
+  <rect x="367.5" y="449" width="133" height="46" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="434" y="466.45" fill="#000000" text-anchor="middle">follow-ups,</text>
+  <text x="434" y="489.45" fill="#000000" text-anchor="middle">session list</text>
+  </g>
+  <line x1="919" y1="300" x2="919" y2="508" stroke="#333333" stroke-width="1.6" marker-end="url(#r94a8df69-arrow-333333)"/>
+  <line x1="802" y1="546" x2="540" y2="546" stroke="#333333" stroke-width="1.6" marker-end="url(#r94a8df69-arrow-333333)"/>
+  <rect x="599.5" y="523" width="143" height="46" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="671" y="540.45" fill="#000000" text-anchor="middle">forwards</text>
+  <text x="671" y="563.45" fill="#000000" text-anchor="middle">listed routes</text>
+  </g>
+  <line x1="434" y1="632" x2="434" y2="584" stroke="#333333" stroke-width="1.6" marker-end="url(#r94a8df69-arrow-333333)"/>
+  <rect x="398" y="596.5" width="72" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="434" y="613.95" fill="#000000" text-anchor="middle">starts</text>
+  </g>
+  <path d="M 534.5 670 L 919 670 L 919 584" fill="none" stroke="#333333" stroke-width="1.6" marker-end="url(#r94a8df69-arrow-333333)"/>
+  <rect x="690.75" y="658.5" width="72" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="726.75" y="675.95" fill="#000000" text-anchor="middle">starts</text>
+  </g>
+</svg>

@@ -1,0 +1,46 @@
+// Question: what happens to one mention, in order, and where can it stop?
+diagram  theme: print  title: "The life of one Slack mention, from search to dashboard"
+default node  text: (size: 18px)
+default edge  text: (size: 17px)  line: (path: square)
+style b     text: (weight: bold)
+style step  width: 25
+style stop  fill: theme-primary-subtle
+
+node watch "[b]watch_mentions.py[/b]" (inside top, align: left)
+node watch.find  "1. Search Slack from the / last tick minus 10 min"  style: step
+node watch.new   "2. Drop your own, bot / and seen messages"  below watch.find (gap: 3)  style: step
+node watch.react "3. React, once the / message is 60 s old"  below watch.new (gap: 3)  style: step
+node watch.text  "4. Add the thread, / build a text digest"  below watch.react (gap: 3)  style: step
+node watch.save  "5. Save time and / seen keys"  below watch.text (gap: 3)  style: step
+
+node spawn "[b]review_spawn.py[/b]" (inside top, align: left)  below watch (gap: 3)
+node spawn.ask   "6. A review request / with an open PR / or ticket?"  style: step
+node spawn.start "7. Start an agent, put / its id in the digest"  below spawn.ask (gap: 4)  style: step
+
+node hermes "[b]Hermes gateway[/b]" (inside top, align: left)  below spawn (gap: 3)
+node hermes.llm  "8. The LLM sorts it: / plan, review, reply / or no action"  style: step
+node hermes.post "9. Post to your DM, / keep the session"  below hermes.llm (gap: 3)  style: step
+
+node dash "[b]dashboard.py[/b]" (inside top, align: left)  below hermes (gap: 3)
+node dash.show "10. Read the digest / from the session, / wait for your Done tick"  style: step
+
+node s1 "Slack offline or rate limited: / skip the tick, keep the old state"  right of watch.find (gap: 12)  style: stop
+node s2 "Nothing new: / the LLM is not woken"  right of watch.new  left even with s1  style: stop
+node s3 "You already answered: / no reaction, step 4 is next"  right of watch.react  left even with s1  style: stop
+node s6 "No agent. A review request / also gets the line / review: skipped (why)"  right of spawn.ask  left even with s1  style: stop
+node s8 "LLM fails: no summary, and no / retry, because step 5 already / marked the mention as seen"  right of hermes.llm  left even with s1  style: stop
+
+edge watch.find -> watch.new
+edge watch.new -> watch.react
+edge watch.react -> watch.text
+edge watch.text -> watch.save
+edge watch.save -> spawn.ask  from: bottom 4/5 across  to: top 4/5 across
+edge spawn.ask -> spawn.start  "yes"
+edge spawn.start -> hermes.llm  from: bottom 4/5 across  to: top 4/5 across
+edge hermes.llm -> hermes.post
+edge hermes.post -> dash.show  from: bottom 4/5 across  to: top 4/5 across
+edge watch.find -> s1  "error"
+edge watch.new -> s2  "none left"
+edge watch.react -> s3  "replied"
+edge spawn.ask -> s6  "no"
+edge hermes.llm -> s8  "error"

@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1076" height="752" viewBox="0 0 1076 752" font-family="'DejaVu Sans Mono', 'Menlo', 'Consolas', 'Liberation Mono', 'Courier New', monospace" font-size="14px">
+  <title>State files: who writes, who reads, and the lock</title>
+  <defs>
+    <marker id="rd3ea45d1-arrow-333333" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#333333"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1076" height="752" fill="#ffffff"/>
+  <path d="M48 40 H296 a8 8 0 0 1 8 8 V108 a8 8 0 0 1 -8 8 H48 a8 8 0 0 1 -8 -8 V48 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="172" y="72.3" fill="#000000" font-weight="bold" text-anchor="middle">Cron tick</text>
+  <text x="172" y="96.3" fill="#000000" text-anchor="middle">watch_mentions.py</text>
+  </g>
+  <path d="M48 164 H296 a8 8 0 0 1 8 8 V232 a8 8 0 0 1 -8 8 H48 a8 8 0 0 1 -8 -8 V172 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="172" y="196.3" fill="#000000" font-weight="bold" text-anchor="middle">Cron tick</text>
+  <text x="172" y="220.3" fill="#000000" text-anchor="middle">review_spawn.py</text>
+  </g>
+  <path d="M48 264 H296 a8 8 0 0 1 8 8 V332 a8 8 0 0 1 -8 8 H48 a8 8 0 0 1 -8 -8 V272 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="172" y="296.3" fill="#000000" font-weight="bold" text-anchor="middle">Follow-up child</text>
+  <text x="172" y="320.3" fill="#000000" text-anchor="middle">review_spawn.py</text>
+  </g>
+  <path d="M48 388 H296 a8 8 0 0 1 8 8 V456 a8 8 0 0 1 -8 8 H48 a8 8 0 0 1 -8 -8 V396 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="172" y="420.3" fill="#000000" font-weight="bold" text-anchor="middle">Dashboard threads</text>
+  <text x="172" y="444.3" fill="#000000" text-anchor="middle">dashboard.py</text>
+  </g>
+  <path d="M48 512 H296 a8 8 0 0 1 8 8 V580 a8 8 0 0 1 -8 8 H48 a8 8 0 0 1 -8 -8 V520 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="172" y="544.3" fill="#000000" font-weight="bold" text-anchor="middle">Gate</text>
+  <text x="172" y="568.3" fill="#000000" text-anchor="middle">dashboard_remote.py</text>
+  </g>
+  <path d="M48 636 H296 a8 8 0 0 1 8 8 V704 a8 8 0 0 1 -8 8 H48 a8 8 0 0 1 -8 -8 V644 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="172" y="668.3" fill="#000000" font-weight="bold" text-anchor="middle">Control script</text>
+  <text x="172" y="692.3" fill="#000000" text-anchor="middle">dashboard_ctl.py</text>
+  </g>
+  <path d="M420 40 H716 a8 8 0 0 1 8 8 V108 a8 8 0 0 1 -8 8 H420 a8 8 0 0 1 -8 -8 V48 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="568" y="72.3" fill="#000000" font-weight="bold" text-anchor="middle">Watcher state</text>
+  <text x="568" y="96.3" fill="#000000" text-anchor="middle">last tick, 500 seen keys</text>
+  </g>
+  <clipPath id="rd3ea45d1-border-f2"><path d="M420 199 H716 a8 8 0 0 1 8 8 V297 a8 8 0 0 1 -8 8 H420 a8 8 0 0 1 -8 -8 V207 a8 8 0 0 1 8 -8 Z"/></clipPath>
+  <path d="M420 199 H716 a8 8 0 0 1 8 8 V297 a8 8 0 0 1 -8 8 H420 a8 8 0 0 1 -8 -8 V207 a8 8 0 0 1 8 -8 Z" fill="#e6e6e6" stroke="#000000" stroke-width="8" clip-path="url(#rd3ea45d1-border-f2)"/>
+  <g font-size="18px">
+  <text x="568" y="234.3" fill="#000000" font-weight="bold" text-anchor="middle">Review session table</text>
+  <text x="568" y="258.3" fill="#000000" text-anchor="middle">no lock, two writers:</text>
+  <text x="568" y="282.3" fill="#000000" text-anchor="middle">a row can be lost</text>
+  </g>
+  <path d="M420 376 H716 a8 8 0 0 1 8 8 V468 a8 8 0 0 1 -8 8 H420 a8 8 0 0 1 -8 -8 V384 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="568" y="408.3" fill="#000000" font-weight="bold" text-anchor="middle">Triage store</text>
+  <text x="568" y="432.3" fill="#000000" text-anchor="middle">Done marks, follow-ups.</text>
+  <text x="568" y="456.3" fill="#000000" text-anchor="middle">Thread lock</text>
+  </g>
+  <path d="M420 512 H716 a8 8 0 0 1 8 8 V580 a8 8 0 0 1 -8 8 H420 a8 8 0 0 1 -8 -8 V520 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="568" y="544.3" fill="#000000" font-weight="bold" text-anchor="middle">Gate state</text>
+  <text x="568" y="568.3" fill="#000000" text-anchor="middle">address, pids</text>
+  </g>
+  <path d="M420 648 H716 a8 8 0 0 1 8 8 V692 a8 8 0 0 1 -8 8 H420 a8 8 0 0 1 -8 -8 V656 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="568" y="680.3" fill="#000000" font-weight="bold" text-anchor="middle">Dashboard pid and port</text>
+  </g>
+  <path d="M852 52 H1028 a8 8 0 0 1 8 8 V96 a8 8 0 0 1 -8 8 H852 a8 8 0 0 1 -8 -8 V60 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="940" y="84.3" fill="#000000" text-anchor="middle">Dashboard</text>
+  </g>
+  <path d="M852 214 H1028 a8 8 0 0 1 8 8 V282 a8 8 0 0 1 -8 8 H852 a8 8 0 0 1 -8 -8 V222 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="940" y="246.3" fill="#000000" text-anchor="middle">Dashboard,</text>
+  <text x="940" y="270.3" fill="#000000" text-anchor="middle">through a child</text>
+  </g>
+  <path d="M852 400 H1028 a8 8 0 0 1 8 8 V444 a8 8 0 0 1 -8 8 H852 a8 8 0 0 1 -8 -8 V408 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="940" y="432.3" fill="#000000" text-anchor="middle">Dashboard</text>
+  </g>
+  <path d="M852 512 H1028 a8 8 0 0 1 8 8 V580 a8 8 0 0 1 -8 8 H852 a8 8 0 0 1 -8 -8 V520 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="940" y="544.3" fill="#000000" text-anchor="middle">Control script,</text>
+  <text x="940" y="568.3" fill="#000000" text-anchor="middle">one at a time</text>
+  </g>
+  <path d="M852 648 H1028 a8 8 0 0 1 8 8 V692 a8 8 0 0 1 -8 8 H852 a8 8 0 0 1 -8 -8 V656 a8 8 0 0 1 8 -8 Z" fill="#ffffff" stroke="#000000"/>
+  <g font-size="18px">
+  <text x="940" y="680.3" fill="#000000" text-anchor="middle">Control script</text>
+  </g>
+  <line x1="304" y1="78" x2="412" y2="78" stroke="#333333" stroke-width="1.6" marker-end="url(#rd3ea45d1-arrow-333333)"/>
+  <rect x="322" y="66.5" width="72" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="358" y="83.95" fill="#000000" text-anchor="middle">writes</text>
+  </g>
+  <line x1="304" y1="202" x2="412" y2="202" stroke="#333333" stroke-width="1.6" marker-end="url(#rd3ea45d1-arrow-333333)"/>
+  <rect x="322" y="190.5" width="72" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="358" y="207.95" fill="#000000" text-anchor="middle">writes</text>
+  </g>
+  <line x1="304" y1="302" x2="412" y2="302" stroke="#333333" stroke-width="1.6" marker-end="url(#rd3ea45d1-arrow-333333)"/>
+  <rect x="322" y="290.5" width="72" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="358" y="307.95" fill="#000000" text-anchor="middle">writes</text>
+  </g>
+  <line x1="304" y1="426" x2="412" y2="426" stroke="#333333" stroke-width="1.6" marker-end="url(#rd3ea45d1-arrow-333333)"/>
+  <rect x="322" y="414.5" width="72" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="358" y="431.95" fill="#000000" text-anchor="middle">writes</text>
+  </g>
+  <line x1="304" y1="550" x2="412" y2="550" stroke="#333333" stroke-width="1.6" marker-end="url(#rd3ea45d1-arrow-333333)"/>
+  <rect x="322" y="538.5" width="72" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="358" y="555.95" fill="#000000" text-anchor="middle">writes</text>
+  </g>
+  <line x1="304" y1="674" x2="412" y2="674" stroke="#333333" stroke-width="1.6" marker-end="url(#rd3ea45d1-arrow-333333)"/>
+  <rect x="322" y="662.5" width="72" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="358" y="679.95" fill="#000000" text-anchor="middle">writes</text>
+  </g>
+  <line x1="724" y1="78" x2="844" y2="78" stroke="#333333" stroke-width="1.6" marker-end="url(#rd3ea45d1-arrow-333333)"/>
+  <rect x="743" y="66.5" width="82" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="784" y="83.95" fill="#000000" text-anchor="middle">read by</text>
+  </g>
+  <line x1="724" y1="252" x2="844" y2="252" stroke="#333333" stroke-width="1.6" marker-end="url(#rd3ea45d1-arrow-333333)"/>
+  <rect x="743" y="240.5" width="82" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="784" y="257.95" fill="#000000" text-anchor="middle">read by</text>
+  </g>
+  <line x1="724" y1="426" x2="844" y2="426" stroke="#333333" stroke-width="1.6" marker-end="url(#rd3ea45d1-arrow-333333)"/>
+  <rect x="743" y="414.5" width="82" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="784" y="431.95" fill="#000000" text-anchor="middle">read by</text>
+  </g>
+  <line x1="724" y1="550" x2="844" y2="550" stroke="#333333" stroke-width="1.6" marker-end="url(#rd3ea45d1-arrow-333333)"/>
+  <rect x="743" y="538.5" width="82" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="784" y="555.95" fill="#000000" text-anchor="middle">read by</text>
+  </g>
+  <line x1="724" y1="674" x2="844" y2="674" stroke="#333333" stroke-width="1.6" marker-end="url(#rd3ea45d1-arrow-333333)"/>
+  <rect x="743" y="662.5" width="82" height="23" fill="#ffffff"/>
+  <g font-size="17px">
+  <text x="784" y="679.95" fill="#000000" text-anchor="middle">read by</text>
+  </g>
+</svg>
