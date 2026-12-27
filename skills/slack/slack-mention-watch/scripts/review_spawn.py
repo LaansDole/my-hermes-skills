@@ -52,6 +52,7 @@ block, the thread and image context the dashboard gathered and the user's note, 
 the session table. No watcher run, no Slack call.
 """
 import base64
+import fcntl
 import json
 import os
 import re
@@ -64,6 +65,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from datetime import datetime
 from functools import lru_cache
 
@@ -392,6 +394,89 @@ def load_state(path, now):
     return out
 
 
+LOCK_WAIT = 10  # seconds
+
+
+@contextmanager
+def table(path, now, must=True):
+    """One change of the session table: lock it, read the file again, yield its rows, save them if
+    they changed. The cron tick and the dashboard's follow-up both write the table, so nobody
+    writes back rows it read earlier. Held for milliseconds, never while an agent starts. Readers
+    need no lock, the save is atomic.
+    Lock not free after LOCK_WAIT seconds: with must=False (before a start) TimeoutError, so nothing
+    starts; else the change is saved without it, with a warning: a started agent must be on record."""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        until = time.monotonic() + LOCK_WAIT
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() < until:
+                    time.sleep(0.05)
+                    continue
+                if not must:
+                    raise TimeoutError(f"locked by another run for {LOCK_WAIT} s")
+                print(f"{TAG} session table locked for {LOCK_WAIT} s, saved without the lock",
+                      file=sys.stderr)
+                break
+        rows = load_state(path, now)
+        before = json.dumps(rows)
+        yield rows
+        if json.dumps(rows) != before:
+            save_state(path, rows)
+    finally:
+        os.close(fd)
+
+
+def sessions_of(rows, ts):
+    return {t: rows[t]["session"] for t in ts if t in rows}
+
+
+def record(rows, ts, new, agent, now, sid=None, known=(), revs=None, seen=(), kind=None):
+    """Enter the started run `new` for targets ts in rows. sid: the session it resumed. known:
+    {target: session} when the start was decided; if another process put its own session on a
+    target since then, both stay on record: a review keeps the target, the other one moves to a
+    `followup:<session>` row. seen: the queued blocks this run was given."""
+    for t in ts:
+        e = rows.get(t)
+        if not (sid and e and e["session"] == sid):
+            if e and e["session"] != dict(known).get(t):
+                if kind:
+                    t = f"followup:{new}"
+                else:
+                    rows[f"followup:{e['session']}"] = dict(e, kind=e.get("kind") or "review")
+            e = rows[t] = {"created": now, "runs": 0, "rev": None, **({"kind": kind} if kind else {})}
+        e.update(session=new, agent=agent, last_run=now, runs=e.get("runs", 0) + 1,
+                 rev=(revs or {}).get(t) or e.get("rev"))
+    pid, log = LAUNCHED.pop(new, None), LOGS.pop(new, None)
+    for e in rows.values():
+        if e["session"] == new:  # `log`: where --sessions --json finds the run's report
+            e.update(pid=pid, pending=[b for b in e.get("pending") or [] if b not in seen],
+                     **({"log": log} if log else {}))
+
+
+def mark_running(rows, sid):
+    """Before a resume: this process stands in for the agent until its pid is known, so no other
+    process resumes sid too. If this process dies, the mark ends with it."""
+    for e in rows.values():
+        if e["session"] == sid:
+            e["pid"] = os.getpid()
+
+
+def unmark(path, now, sid):
+    """The resume failed: sid is free again."""
+    try:
+        with table(path, now) as rows:
+            for e in rows.values():
+                if e["session"] == sid and e.get("pid") == os.getpid():
+                    e["pid"] = None
+    except OSError:
+        pass  # the mark ends with this process
+
+
 def save_state(path, state):
     d = os.path.dirname(path) or "."
     os.makedirs(d, exist_ok=True)
@@ -626,6 +711,11 @@ def _read(path):
         return None
 
 
+def _private(path):
+    """New text file for this user only: briefs and logs hold Slack text."""
+    return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w")
+
+
 LAUNCHED = {}  # session id (custom: log path) -> pid of a run started by this process
 LOGS = {}  # session id -> that run's output log (the dashboard reads the final report from it)
 
@@ -635,17 +725,19 @@ def _launch(text, tgts, now, resume=None):
     its session id (custom agent: its log path); raises SpawnError."""
     agent, wd = cfg("SLACK_REVIEW_AGENT"), workdir()
     d = _path("SLACK_REVIEW_DIR", "~/.hermes/cache/slack-review-spawns")
-    os.makedirs(d, exist_ok=True)
+    os.makedirs(d, 0o700, exist_ok=True)
+    if not cfg("SLACK_REVIEW_DIR"):  # ours; versions before 2.21.1 left it open to other users
+        os.chmod(d, 0o700)
     slug = re.sub(r"[^A-Za-z0-9]+", "-", "_".join(tgts)).strip("-")[:60] or "review"
     base = os.path.join(d, f"{datetime.fromtimestamp(now).strftime('%Y%m%d-%H%M%S')}-{slug}"
                         + ("-followup" if resume else ""))
     brief, err = base + ".md", base + ".err"
     out = base + (".log" if agent == "custom" else ".jsonl")
-    with open(brief, "w") as f:
+    with _private(brief) as f:
         f.write(text)
     env = _guard_env(d)
     try:
-        with open(out, "w") as o, open(err, "w") as e:
+        with _private(out) as o, _private(err) as e:
             proc = subprocess.Popen(_argv(agent, brief, d, wd, resume), stdout=o, stderr=e,
                                     stdin=subprocess.DEVNULL, start_new_session=True, cwd=wd,
                                     env=env)
@@ -750,29 +842,42 @@ def process(text, dry_run=False, now=None, spawner=spawn, checker=check_target, 
         same = old == new if old and new else now - float(e["last_run"]) <= days
         return f"already reviewed {e['session']}" if same else None
 
-    def launch(ts, run, sid=None):
+    def reserve(ts, sid=None):
+        """Read the table again right before a start. -> the targets no other process took since;
+        for a resume [] if sid is running by now, else sid is marked as running."""
+        nonlocal state
+        known = sessions_of(state, ts)
+        with table(path, now, must=False) as state:
+            if sid:
+                if busy(sid):
+                    return []
+                mark_running(state, sid)
+                return ts
+            return [t for t in ts if t not in state or state[t]["session"] == known.get(t)]
+
+    def launch(ts, run, sid=None, seen=()):
         """Start (sid None) or resume sid for ts -> (session id, None) or (None, fail line)."""
-        nonlocal spawned
+        nonlocal spawned, state
         spawned += 1
+        known = sessions_of(state, ts)
         try:
             new = run()
         except SpawnError as e:
             if sid:
                 touched.add(sid)  # the drain must not retry it this tick; pending stays queued
+                unmark(path, now, sid)
             return None, f"review: failed ({str(e)[:200]}; log {e.log})"
-        for t in ts:
-            e = state.get(t)
-            if not (sid and e and e["session"] == sid):
-                e = state[t] = {"created": now, "runs": 0, "rev": None}
-            e.update(session=new, agent=agent, last_run=now, runs=e.get("runs", 0) + 1,
-                     rev=HEAD_REVS.get(t) or e.get("rev"))
-        pid, log = LAUNCHED.pop(new, None), LOGS.pop(new, None)
-        for _, e in owned(new):
-            # the run got every queued block; `log`: where --sessions --json finds its report
-            e.update(pid=pid, pending=[], **({"log": log} if log else {}))
         touched.add(new)
-        save_state(path, state)  # a started run is on record even if this tick fails later
+        try:  # a started run is on record even if this tick fails later
+            with table(path, now) as state:
+                record(state, ts, new, agent, now, sid, known, HEAD_REVS, seen)
+        except OSError as e:
+            print(f"{TAG} started {agent} {new} but the session table was not saved: {e}",
+                  file=sys.stderr)
         return new, None
+
+    def no_table(e):
+        return f"review: failed (session table not available: {e}; nothing was started)"
 
     def new_run(block, ts):
         names = ", ".join(ts)
@@ -780,18 +885,34 @@ def process(text, dry_run=False, now=None, spawner=spawn, checker=check_target, 
             return f"review: (dry run, would spawn for: {names})"
         if spawned >= cap:
             return "review: skipped (spawn cap reached)"
-        sid, fail = launch(ts, lambda: spawner(block, ts, now))
-        return fail or "review: " + _started(agent, sid, names)
+        try:
+            mine = reserve(ts)
+        except OSError as e:
+            return no_table(e)
+        taken = ", ".join(t for t in ts if t not in mine)
+        if not mine:
+            return f"review: skipped ({taken} just started by another run)"
+        sid, fail = launch(mine, lambda: spawner(block, mine, now))
+        return ((fail or "review: " + _started(agent, sid, ", ".join(mine)))
+                + (f" [skipped: {taken} just started by another run]" if taken else ""))
 
     def resume_run(sid, ts, block=None):
         """Resume sid for ts + its targets with queued blocks, on all those blocks."""
-        if busy(sid):  # never a second process on one session
-            for t in ts:
-                pending = state[t].setdefault("pending", [])
-                if block and block.rstrip("\n") not in pending:
-                    pending.append(block.rstrip("\n"))
+        asked = ts
+
+        def queue():
+            nonlocal state
+            if block and not dry_run:
+                with table(path, now) as state:
+                    for t, e in owned(sid):
+                        if t in asked and block.rstrip("\n") not in e.setdefault("pending", []):
+                            e["pending"].append(block.rstrip("\n"))
             return f"review: busy {sid} (update queued)"
+
+        if busy(sid):  # never a second process on one session
+            return queue()
         # queued targets join unless they no longer need a review (merged, approved, ...)
+        seen = [b for _, e in owned(sid) for b in e.get("pending") or []]
         queued = [(t, e["pending"]) for t, e in owned(sid)
                   if e.get("pending") and (t in ts or not check(t))]
         ts = _uniq(ts + [t for t, _ in queued])
@@ -803,7 +924,12 @@ def process(text, dry_run=False, now=None, spawner=spawn, checker=check_target, 
         changes = [(t, state[t].get("rev"), HEAD_REVS.get(t)) for t in ts if "#" in t]
         brief = build_followup(ts, _uniq([b for _, bs in queued for b in bs]
                                          + ([block.rstrip("\n")] if block else [])), changes)
-        new, fail = launch(ts, lambda: resumer(sid, brief, ts, now), sid)
+        try:
+            if not reserve(ts, sid):
+                return queue()
+        except OSError as e:
+            return no_table(e)
+        new, fail = launch(ts, lambda: resumer(sid, brief, ts, now), sid, seen)
         if fail:
             return fail
         revs = "".join(f", {(o or '?')[:7]}..{(n or '?')[:7]}" for _, o, n in changes)
@@ -824,7 +950,10 @@ def process(text, dry_run=False, now=None, spawner=spawn, checker=check_target, 
             continue
         tgts, skipped = [], []
         for t in cands:
-            reason = check(t) or reviewed(t)  # check first: it learns the PR head rev
+            check(t)  # first and for all: it is slow and learns the PR head rev
+        state = load_state(path, now)  # a follow-up may have started since
+        for t in cands:
+            reason = check(t) or reviewed(t)
             if reason:
                 skipped.append(f"{t} {reason}")
             else:
@@ -849,6 +978,7 @@ def process(text, dry_run=False, now=None, spawner=spawn, checker=check_target, 
         ts = [t for t, e in owned(sid) if e.get("pending")]
         if not ts:
             continue  # delivered by an earlier resume this tick
+        sent = [b for t in ts for b in state[t]["pending"]]
         if state[ts[0]].get("agent") != agent:  # SLACK_REVIEW_AGENT changed since it queued
             line = (f"review: dropped queued update for {sid} ({', '.join(ts)}: "
                     f"agent is now {agent})")
@@ -858,12 +988,14 @@ def process(text, dry_run=False, now=None, spawner=spawn, checker=check_target, 
             line = f"review: dropped queued update for {sid} ({', '.join(ts)}: no review needed)"
         else:
             line = resume_run(sid, [])
-        if not dry_run:
-            for t in ts:
-                state[t]["pending"] = []  # one attempt: a failed resume is not retried each tick
+            if not dry_run and sid not in touched:
+                continue  # started by another process meanwhile, or no table: stays queued
+        if not dry_run:  # one attempt: a failed resume is not retried each tick
+            with table(path, now) as state:
+                for t, e in owned(sid):
+                    if t in ts:
+                        e["pending"] = [b for b in e.get("pending") or [] if b not in sent]
         print(f"{TAG} queued update: {line}", file=sys.stderr)
-    if not dry_run:
-        save_state(path, state)
     return assemble(header, blocks) if blocks else text
 
 
@@ -969,14 +1101,22 @@ def followup(req, now=None, launcher=None):
     now = time.time() if now is None else now
     key, block, sid = str(req.get("key") or ""), str(req.get("block") or ""), req.get("session")
     path = state_path()
-    state = load_state(path, now)
-    owned = [e for e in state.values() if sid and e["session"] == sid]
-    if any(_alive(e.get("pid")) for e in owned):
-        return {"ok": False, "message": f"busy {sid}"}  # never a second process on one session
-    again = agent != "custom" and any(e.get("agent") == agent for e in owned)
-    # A target that already has another session (a review) keeps it: the follow-up gets its own row.
-    target = next((t for t in targets(block)[:1] if again or t not in state),
-                  f"followup:{key[-10:]}")
+    try:
+        with table(path, now, must=False) as state:
+            owned = [(t, e) for t, e in state.items() if sid and e["session"] == sid]
+            if any(_alive(e.get("pid")) for _, e in owned):
+                return {"ok": False, "message": f"busy {sid}"}  # never two processes on one session
+            again = agent != "custom" and any(e.get("agent") == agent for _, e in owned)
+            # A target that already has another session (a review) keeps it: the follow-up gets its
+            # own row.
+            target = next((t for t in targets(block)[:1] if again or t not in state),
+                          f"followup:{key[-10:]}")
+            rows = [t for t, e in owned if e.get("agent") == agent] if again else [target]
+            known = sessions_of(state, rows)
+            if again:
+                mark_running(state, sid)
+    except OSError as e:
+        return {"ok": False, "message": f"failed (session table not available: {e})"}
     ctx = str(req.get("context") or "").strip()
     brief = NOTE_BRIEF.format(mode="resumed session, " if again else "",
                               intro=NOTE_AGAIN if again else NOTE_NEW, block=block.rstrip("\n"),
@@ -984,22 +1124,21 @@ def followup(req, now=None, launcher=None):
                               note=str(req.get("note") or "").strip() or NOTE_DEFAULT, how=HOW)
     try:
         new = (launcher or _launch)(brief, [target], now, resume=sid if again else None)
-    except SpawnError as e:
-        return {"ok": False, "message": f"failed ({str(e)[:200]})", "log": e.log}
-    rows = [e for e in owned if e.get("agent") == agent] if again else []
-    if not rows:
-        rows = [state.setdefault(target, {})]
-        rows[0].update(created=now, runs=0, rev=None, kind="followup")
-    pid, log = LAUNCHED.pop(new, None), LOGS.pop(new, None)
-    for e in rows:
-        e.update(session=new, agent=agent, last_run=now, runs=e.get("runs", 0) + 1, pid=pid,
-                 pending=e.get("pending") or [], **({"log": log} if log else {}))
-    save_state(path, state)
+    except (SpawnError, OSError) as e:
+        if again:
+            unmark(path, now, sid)
+        return {"ok": False, "message": f"failed ({str(e)[:200]})", "log": getattr(e, "log", None)}
+    pid, log, note = LAUNCHED.get(new), LOGS.get(new), ""
+    try:
+        with table(path, now) as state:
+            record(state, rows, new, agent, now, sid if again else None, known, kind="followup")
+    except OSError as e:
+        note = f" (not in the session table: {e})"
     if agent == "custom":  # no session id: `new` is its log path
         return {"ok": True, "session": None, "resume": None, "log": new, "pid": pid,
-                "message": f"started (log {new})"}
+                "message": f"started (log {new})" + note}
     return {"ok": True, "session": new, "resume": _resume_cmd(agent, new), "log": log, "pid": pid,
-            "message": ("resumed " if again else "started ") + new}
+            "message": ("resumed " if again else "started ") + new + note}
 
 
 def main():

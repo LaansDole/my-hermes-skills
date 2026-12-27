@@ -5,6 +5,7 @@ Run:  python3 -m unittest -v tests.test_review_spawn
 """
 
 import base64
+import fcntl
 import importlib.util
 import io
 import json
@@ -572,6 +573,36 @@ class SpawnTest(Env):
             rs.spawn(B1, ["ABC-401"], t0)
         self.assertLess(time.time() - t0, 3)
         self.assertTrue(cm.exception.log.endswith(".jsonl"))
+
+    def mode(self, path):
+        return stat.S_IMODE(os.stat(path).st_mode)
+
+    def test_files_with_slack_text_are_private(self):
+        old = os.umask(0o022)
+        self.addCleanup(os.umask, old)
+        fake_agent(self.tmp, "omp", """echo '{"type":"session","id":"sess-1"}'\n""")
+        rs.spawn(B1, ["ABC-401"], time.time())
+        self.assertEqual(self.mode(self.dir), 0o700)
+        names = [n for n in os.listdir(self.dir) if n.endswith((".md", ".jsonl", ".err"))]
+        self.assertEqual((len(names), {self.mode(os.path.join(self.dir, n)) for n in names}),
+                         (3, {0o600}))
+
+    def test_default_dir_of_an_older_version_is_closed(self):
+        fake_agent(self.tmp, "omp", """echo '{"type":"session","id":"sess-1"}'\n""")
+        os.environ.pop("SLACK_REVIEW_DIR")
+        with mock.patch.dict(os.environ, HOME=self.tmp):
+            d = os.path.join(self.tmp, ".hermes/cache/slack-review-spawns")
+            os.makedirs(d)
+            os.chmod(d, 0o755)
+            rs.spawn(B1, ["ABC-401"], time.time())
+        self.assertEqual(self.mode(d), 0o700)
+
+    def test_own_dir_keeps_its_mode(self):  # SLACK_REVIEW_DIR may hold other things too
+        fake_agent(self.tmp, "omp", """echo '{"type":"session","id":"sess-1"}'\n""")
+        os.makedirs(self.dir)
+        os.chmod(self.dir, 0o755)
+        rs.spawn(B1, ["ABC-401"], time.time())
+        self.assertEqual(self.mode(self.dir), 0o755)
 
     def test_missing_binary(self):
         os.environ.update(SLACK_REVIEW_AGENT="custom", SLACK_REVIEW_CMD="/nonexistent/rev {brief}")
@@ -1751,7 +1782,7 @@ def freq(**kw):
                  "session": None}, **kw)
 
 
-class FollowupTest(Env):
+class FollowupBase(Env):
     NOW = 100000.0
 
     def setUp(self):
@@ -1771,6 +1802,8 @@ class FollowupTest(Env):
     def table(self):
         return rs.load_state(self.state, self.NOW)
 
+
+class FollowupTest(FollowupBase):
     def test_new_session(self):
         self.assertEqual(self.go(), {"ok": True, "session": "F1", "log": "/tmp/F1.jsonl", "pid": 4242,
                                      "resume": "cd ~/code && omp --resume F1",
@@ -1884,6 +1917,190 @@ class FollowupTest(Env):
             self.assertEqual(len(lines), 1)
             out = json.loads(lines[0])
             self.assertEqual((out["ok"], bool(out["message"])), (False, True))
+
+
+# Two writers of the session table ---------------------------------------------
+
+STRESS = """\
+import importlib.util, sys, time
+spec = importlib.util.spec_from_file_location("rs", sys.argv[1])
+rs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rs)
+def launcher(*a, **k):
+    time.sleep(0.3)
+    return "S" + sys.argv[2]
+r = rs.followup({"key": "notification-%02d" % int(sys.argv[2]), "block": "x"}, launcher=launcher)
+assert r["ok"], r
+"""
+
+
+class TwoWritersTest(FollowupBase):
+    """The cron tick and the dashboard's follow-up overlap: nobody's row is lost."""
+    OTHER = "https://x.slack.com/archives/C1/p9999999999"
+
+    def other(self, sid="F9", **kw):
+        """A whole follow-up of the other process, on another notification."""
+        r = rs.followup(freq(**dict({"key": self.OTHER, "block": mblock("@sam fyi")}, **kw)),
+                        now=self.NOW, launcher=lambda *a, **k: sid)
+        self.assertTrue(r["ok"], r)
+
+    def tick(self, during=lambda: None, sid="S1", text=None, checker=lambda t: None):
+        def start(*a):
+            during()
+            return sid
+        return rs.process(text or digest(P812), now=self.NOW, spawner=start, resumer=start,
+                          checker=checker)
+
+    def go_during(self, during, **kw):
+        def launcher(*a, **k):
+            during()
+            return self.launcher(*a, **k)
+        kw.setdefault("block", mblock("@sam fyi"))
+        return rs.followup(freq(**kw), now=self.NOW, launcher=launcher)
+
+    def sessions(self):
+        return sorted(e["session"] for e in self.table().values())
+
+    def test_followup_during_a_tick(self):
+        self.tick(self.other)
+        self.assertEqual(self.sessions(), ["F9", "S1"])
+
+    def test_tick_during_a_followup(self):
+        self.go_during(self.tick)
+        self.assertEqual(self.sessions(), ["F1", "S1"])
+
+    def test_followup_during_a_followup(self):
+        self.go_during(self.other)
+        self.assertEqual(self.sessions(), ["F1", "F9"])
+
+    def test_followup_while_a_later_check_is_slow(self):
+        self.tick(text=digest(P812, mblock("could you review ABC-5?", 2)),
+                  checker=lambda t: self.other() if t == "ABC-5" else None)
+        self.assertEqual(self.sessions(), ["F9", "S1", "S1"])
+
+    def test_same_pr_keeps_both_agents(self):
+        """Either order: the review owns the PR, the follow-up has its own row."""
+        for first in ("tick", "followup"):
+            if os.path.exists(self.state):
+                os.unlink(self.state)
+            self.launches.clear()
+            if first == "tick":
+                self.tick(lambda: self.other(block=P812))
+            else:
+                self.go_during(self.tick, block=P812)
+            t = self.table()
+            self.assertEqual((t[PR812]["session"], len(t)), ("S1", 2), (first, t))
+            row, = [e for k, e in t.items() if k.startswith("followup:")]
+            self.assertEqual((row["kind"], row["runs"]), ("followup", 1))
+
+    def test_same_notification_twice_keeps_both(self):
+        self.go_during(lambda: self.other(key=FKEY))
+        self.assertEqual(self.sessions(), ["F1", "F9"])
+
+    def test_target_taken_since_the_tick_read_it(self):
+        def checker(t):  # the slow part of a tick: a follow-up on the same PR starts and is recorded
+            self.other(block=P812)
+        out = self.tick(checker=checker)
+        self.assertIn(f"review: skipped ({PR812} already reviewed F9)", out)
+        self.assertEqual(self.sessions(), ["F9"])
+
+    def test_one_session_is_never_resumed_twice(self):
+        seed = {PR812: entry("R0", self.NOW - 500, rev=A, pid=dead_pid())}
+        got = []
+        rs.save_state(self.state, seed)
+        self.tick(lambda: got.append(self.go(session="R0")), sid="R0", checker=rev_checker(B))
+        self.assertEqual((got, self.launches), ([{"ok": False, "message": "busy R0"}], []))
+        rs.save_state(self.state, seed)
+        self.go_during(lambda: got.append(self.tick(sid="no", checker=rev_checker(B))),
+                       session="R0", block=P812)
+        self.assertIn("review: busy R0 (update queued)", got[1])
+        e = self.table()[PR812]  # queued while the other one ran: still queued
+        self.assertEqual((e["session"], e["runs"], e["pending"]), ("R0", 2, [P812]))
+
+    def test_block_queued_right_before_a_resume_is_kept(self):
+        """The brief is already written when another tick queues one more block."""
+        late = P812.replace("PTAL", "PTAL again")
+        rs.save_state(self.state, {PR812: entry("R0", self.NOW - 500, rev=A)})
+        real, calls = rs.build_followup, []
+
+        def build(*a):
+            with rs.table(self.state, self.NOW) as rows:
+                rows[PR812]["pending"] = [late]
+            calls.append(real(*a))
+            return calls[-1]
+        with mock.patch.object(rs, "build_followup", build), mock.patch("sys.stderr", io.StringIO()):
+            self.tick(sid="R0", checker=rev_checker(B))
+        self.assertEqual((len(calls), self.table()[PR812]["pending"]), (1, [late]))
+
+    def test_failed_resume_frees_the_session(self):
+        rs.save_state(self.state, {PR812: entry("R0", self.NOW - 500, rev=A)})
+
+        def boom(*a, **k):
+            raise rs.SpawnError("gone", "/tmp/l.err")
+        rs.followup(freq(session="R0"), now=self.NOW, launcher=boom)
+        self.assertEqual(self.table(), {PR812: entry("R0", self.NOW - 500, rev=A)})
+
+    def test_only_own_rows_are_written(self):
+        """Rows the other side changed or removed in the meantime stay changed or removed."""
+        old = self.NOW - 29 * 86400
+        rs.save_state(self.state, {"ABC-1": entry("a", old), "ABC-2": entry("b", old)})
+
+        def other():
+            with open(self.state) as f:
+                t = json.load(f)
+            del t["ABC-1"]
+            t["ABC-2"]["runs"] = 7
+            rs.save_state(self.state, t)
+        self.tick(other)
+        t = self.table()
+        self.assertEqual((sorted(t), t["ABC-2"]["runs"]), (["ABC-2", PR812], 7))
+
+    def test_pruned_row_does_not_come_back(self):
+        rs.save_state(self.state, {"ABC-1": entry("a", self.NOW - 31 * 86400)})
+        self.tick()
+        with open(self.state) as f:
+            self.assertEqual(list(json.load(f)), [PR812])
+
+    def hold_lock(self):
+        fd = os.open(self.state + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+    def test_lock_busy_before_a_start_starts_nothing(self):
+        self.hold_lock()
+        with mock.patch.object(rs, "LOCK_WAIT", 0.1):
+            r = self.go()
+            out = self.tick(lambda: self.fail("started"))
+        self.assertEqual((r["ok"], self.launches), (False, []))
+        self.assertIn("session table", r["message"])
+        self.assertRegex(out, r"review: failed \(session table .*nothing was started\)")
+
+    def test_lock_busy_after_a_start_still_records_it(self):
+        err = io.StringIO()
+        with mock.patch.object(rs, "LOCK_WAIT", 0.1), mock.patch("sys.stderr", err):
+            r = self.go_during(self.hold_lock)
+        self.assertEqual((r["ok"], self.sessions()), (True, ["F1"]))
+        self.assertIn("lock", err.getvalue())
+
+    def test_unsaved_start_is_reported(self):
+        err = io.StringIO()
+        with mock.patch.object(rs, "save_state", side_effect=OSError("disk full")), \
+                mock.patch("sys.stderr", err):
+            r = self.go()
+            out = self.tick()
+        self.assertEqual((r["ok"], r["session"]), (True, "F1"))
+        self.assertIn("disk full", r["message"])
+        self.assertIn(f"review: S1 ({PR812})", out)
+        self.assertIn("S1", err.getvalue())
+
+    def test_many_processes(self):
+        ps = [subprocess.Popen([sys.executable, "-c", STRESS, str(SCRIPT), str(i)],
+                               stderr=subprocess.PIPE, text=True) for i in range(8)]
+        for p in ps:
+            self.assertEqual((p.communicate()[1], p.returncode), ("", 0))
+        with open(self.state) as f:
+            self.assertEqual(len(json.load(f)), 8)
+        self.assertEqual(stat.S_IMODE(os.stat(self.state + ".lock").st_mode), 0o600)
 
 
 if __name__ == "__main__":
