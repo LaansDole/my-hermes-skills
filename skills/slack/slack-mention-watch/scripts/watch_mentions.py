@@ -81,6 +81,7 @@ RECENT_MAX = 50
 SINCE_MAX = 200
 REACT_DELAY_SECS = 60.0  # an instant reaction looks like a bot; wait this long after the mention
 THREAD_MAX = 20     # messages of thread context per mention
+REPLY_PAGES = 5     # conversations.replies calls per thread, 200 messages each
 THREAD_TEXT_MAX = 600
 DIGEST_MAX = 12000  # chars; oldest thread lines dropped first, mentions always kept
 DIGEST_MAX_CATCHUP = 40000  # the same budget on a catch-up tick
@@ -385,20 +386,49 @@ def thread_root(m):
             or m["ts"])
 
 
+def replies(token, channel, root):
+    """(messages oldest first, gap) of a thread. Slack returns the earliest messages first, so the
+    latest ones are on the last page. gap: "" when the thread was read to its end, else a note
+    that newer replies may be missing and why. Raises only when there is nothing to show."""
+    msgs, seen, cursor, why = {}, set(), None, ""
+    for page in range(1, REPLY_PAGES + 1):
+        try:
+            d = api("conversations.replies", token, channel=channel, ts=root, limit=200,
+                    **({"cursor": cursor} if cursor else {}))
+        except Exception as e:
+            if not msgs:
+                raise
+            why = f"page {page} failed, {type(e).__name__}"  # str(e) could echo the token
+            break
+        msgs.update((r["ts"], r) for r in d.get("messages", []))  # pages can overlap
+        cursor = (d.get("response_metadata") or {}).get("next_cursor")
+        if not cursor or cursor in seen:
+            why = "Slack gave no usable next page" if cursor or d.get("has_more") else ""
+            break
+        seen.add(cursor)
+    else:
+        why = f"only the first {len(msgs)} messages were read"
+    return (sorted(msgs.values(), key=lambda r: float(r["ts"])),
+            why and f"newer replies may be missing: {why}")
+
+
+def root_and_latest(msgs, n):
+    return msgs if len(msgs) <= n else msgs[:1] + msgs[1 - n:]
+
+
 def thread(m, token, name):
     """[(ts, line)] oldest first: the thread root plus its latest replies, or an error string."""
     root = thread_root(m)
     try:
-        msgs = api("conversations.replies", token, channel=m["channel_id"], ts=root,
-                   limit=200).get("messages", [])
+        msgs, gap = replies(token, m["channel_id"], root)
     except (SlackError, RateLimited, urllib.error.URLError) as e:
         return f"(thread context unavailable: {getattr(e, 'reason', None) or e})"
-    msgs = sorted(msgs, key=lambda r: float(r["ts"]))
-    if len(msgs) > THREAD_MAX:  # ponytail: one page; root + newest replies is enough context
-        msgs = msgs[:1] + msgs[-(THREAD_MAX - 1):]
-    return [thread_line(r["ts"], (r.get("user") and name(r["user"])) or r.get("username")
-                        or (r.get("bot_profile") or {}).get("name") or "bot", r.get("text", ""), name)
-            for r in msgs]
+    out = [thread_line(r["ts"], (r.get("user") and name(r["user"])) or r.get("username")
+                       or (r.get("bot_profile") or {}).get("name") or "bot", r.get("text", ""), name)
+           for r in root_and_latest(msgs, THREAD_MAX)]
+    if gap and out:  # on the last message: digest() drops the oldest lines first
+        out[-1] = (out[-1][0], f"{out[-1][1]}\n    ({gap})")
+    return out
 
 
 def thread_line(ts, who, text, name):

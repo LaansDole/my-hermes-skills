@@ -103,6 +103,21 @@ def replies_route(msgs):
     return route
 
 
+def paged_route(n, page=None):
+    """conversations.replies over a thread of n messages (msg1 = root), earliest first, `limit` per
+    page. `page(cursor, answer)` can replace an answer."""
+    def route(req):
+        q = query_of(req)
+        start, size = int(q.get("cursor", "c0")[1:]), int(q["limit"])
+        end = start + size
+        d = {"ok": True, "has_more": end < n,
+             "messages": [{"ts": f"{1000 + i}.0", "user": "U2BOB", "text": f"msg{i}"}
+                          for i in range(start + 1, min(end, n) + 1)],
+             "response_metadata": {"next_cursor": f"c{end}" if end < n else ""}}
+        return page(q.get("cursor"), d) if page else d
+    return route
+
+
 def http_429():
     hdrs = email.message.Message()
     hdrs["Retry-After"] = "1"
@@ -545,6 +560,56 @@ class Digest(Base):
         self.assertIn("line059", out)       # newest reply kept
         self.assertNotIn("line001", out)    # root dropped first (oldest)
         self.assertNotIn("x" * 600, out)    # per-message cap
+
+    def long_thread(self, n, page=None):
+        """Digest of a mention in an n-message thread -> (stdout, the conversations.replies queries)."""
+        self.write_state("1000.0", [])
+        fake = FakeSlack({"search.messages": search_payload(match("9000.1", permalink="https://x/p?thread_ts=1001.0")),
+                          "users.info": self.NAMES, "conversations.replies": paged_route(n, page)})
+        code, out = self.run_main(fake, "--digest")
+        self.assertEqual(code, 0)
+        return out, [query_of(r) for r in fake.requests if "conversations.replies" in r.full_url]
+
+    def test_long_thread_gives_the_root_and_the_latest_replies(self):
+        out, calls = self.long_thread(450)
+        self.assertEqual(re.findall(r"msg(\d+)", out), ["1", *map(str, range(432, 451))])
+        self.assertIn(f"Thread ({wm.THREAD_MAX} messages):", out)
+        self.assertNotIn("may be missing", out)
+        self.assertEqual([c.get("cursor") for c in calls], [None, "c200", "c400"])
+
+    def test_short_thread_costs_one_call(self):
+        for n in (1, 20, 200):
+            out, calls = self.long_thread(n)
+            self.assertEqual(len(calls), 1)
+            self.assertIn(f"msg{n}\n", out)
+            self.assertNotIn("may be missing", out)
+
+    def test_page_cap_says_newer_replies_may_be_missing(self):
+        out, calls = self.long_thread(3000)
+        self.assertEqual(len(calls), wm.REPLY_PAGES)
+        self.assertIn(f"msg{200 * wm.REPLY_PAGES}\n    (newer replies may be missing: ", out)
+        self.assertIn(f"Thread ({wm.THREAD_MAX} messages):", out)
+
+    def test_failed_later_page_keeps_what_is_there(self):
+        for fail in ({"ok": False, "error": "fatal_error"}, {"ok": False, "error": "ratelimited"},
+                     http_429(), urllib.error.URLError("down"), TimeoutError("slow")):
+            with self.subTest(fail=fail):
+                out, _ = self.long_thread(450, lambda cursor, d: fail if cursor else d)
+                self.assertIn("msg1\n", out)
+                self.assertIn("msg200\n    (newer replies may be missing: page 2 failed", out)
+
+    def test_repeated_or_missing_cursor_does_not_loop(self):
+        def repeated(cursor, d):
+            return {**d, "response_metadata": {"next_cursor": "c200"}}
+
+        def missing(cursor, d):
+            return {**d, "response_metadata": {}}
+
+        for page, n in ((repeated, 2), (missing, 1)):
+            with self.subTest(page=page.__name__):
+                out, calls = self.long_thread(450, page)
+                self.assertEqual(len(calls), n)
+                self.assertIn("(newer replies may be missing: ", out)
 
     def test_state_advanced_but_not_on_dry_run(self):
         routes = {"search.messages": search_payload(match("2000.1")), "users.info": self.NAMES,

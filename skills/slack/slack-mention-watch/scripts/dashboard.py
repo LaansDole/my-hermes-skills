@@ -873,7 +873,7 @@ def _download(url, token, path):
 def _gather(links, token, fid):
     wm = _wm()
     name = wm.Names(token, "")
-    lines, images, errors, seen = [], [], [], set()
+    lines, images, errors, gaps, seen = [], [], [], [], set()
     for link in links[:THREADS_MAX]:
         m = PERMALINK.match(link)
         if not m:
@@ -884,15 +884,17 @@ def _gather(links, token, fid):
             continue
         seen.add((m[1], root))
         try:
-            msgs = wm.api("conversations.replies", token, channel=m[1], ts=root,
-                          limit=200).get("messages", [])
-            for r in sorted(msgs, key=lambda r: float(r["ts"])):
+            msgs, gap = wm.replies(token, m[1], root)
+            images += [f for r in msgs for f in r.get("files") or [] if isinstance(f, dict)
+                       and str(f.get("mimetype") or "").startswith("image/")]
+            for r in wm.root_and_latest(msgs, MSGS_MAX):
                 who = (r.get("user") and name(r["user"])) or r.get("username") \
                     or (r.get("bot_profile") or {}).get("name") or "bot"
                 text = wm.render_text(r.get("text") or "", name, 2000, unescape=True)
                 lines.append(f"{who} ({wm.when(r['ts'])}): {text}")
-                images += [f for f in r.get("files") or [] if isinstance(f, dict)
-                           and str(f.get("mimetype") or "").startswith("image/")]
+            if gap and msgs:  # on the last message: the cuts below drop the oldest text first
+                lines[-1] += f"\n    ({gap})"
+                gaps.append(gap)
         except Exception as e:  # one thread that cannot be read is a note, never a failure
             errors.append(str(getattr(e, "reason", None) or e or type(e).__name__)[:200]
                           .replace(token, "***"))
@@ -919,7 +921,7 @@ def _gather(links, token, fid):
     notes = [f"{'some threads' if lines else 'thread'} unavailable: {errors[0]}"] if errors \
         else [] if lines else ["thread unavailable: no Slack permalink"]
     return ({"thread": len(lines) or None, "images": len(saved),
-             "note": "; ".join(notes + [SCOPE_NOTE] * refused)}, "\n\n".join(parts))
+             "note": "; ".join(notes + gaps[:1] + [SCOPE_NOTE] * refused)}, "\n\n".join(parts))
 
 
 def gather(links, fid):

@@ -1265,9 +1265,64 @@ class ContextTest(TriageBase):
         ctx, text = dash.gather([P1], "0123456789ab")
         self.assertEqual(ctx["thread"], dash.MSGS_MAX)
         self.assertIn("more 37", text)  # the newest are kept
-        self.assertNotIn("the fix is ready", text)
+        self.assertIn("the fix is ready", text)  # and the root
+        self.assertNotIn("more 8\n", text)
         with mock.patch.object(dash, "CONTEXT_MAX", 200):
             self.assertLessEqual(len(dash.gather([P1], "0123456789ab")[1]), 260)
+
+    def long_thread(self, n, page=None):
+        """gather() on an n-message thread (msg1 = root) served in pages, earliest first ->
+        (context, text, the cursors asked for)."""
+        cursors = []
+
+        def api(method, token, **p):
+            if method == "users.info":
+                return {"user": {"real_name": "Bob"}}
+            cursors.append(p.get("cursor"))
+            start = int(p.get("cursor", "c0")[1:])
+            end = start + p["limit"]
+            d = {"has_more": end < n,
+                 "messages": [{"ts": f"{i}.0", "user": "U1", "text": f"msg{i}"}
+                              for i in range(start + 1, min(end, n) + 1)],
+                 "response_metadata": {"next_cursor": f"c{end}" if end < n else ""}}
+            return page(p.get("cursor"), d) if page else d
+
+        os.environ["SLACK_USER_READ_TOKEN"] = "xoxp-secret"
+        with mock.patch.object(dash._wm(), "api", side_effect=api):
+            return (*dash.gather([P1], "0123456789ab"), cursors)
+
+    def test_long_thread_gives_the_root_and_the_latest_replies(self):
+        ctx, text, cursors = self.long_thread(450)
+        self.assertEqual(re.findall(r"msg(\d+)", text), ["1", *map(str, range(422, 451))])
+        self.assertEqual(ctx, {"thread": dash.MSGS_MAX, "images": 0, "note": ""})
+        self.assertEqual(cursors, [None, "c200", "c400"])
+        self.assertEqual(self.long_thread(200)[2], [None])  # a short thread: one call
+
+    def test_an_incomplete_thread_says_so(self):
+        wm = dash._wm()
+
+        def failing(e):
+            def page(cursor, d):
+                if cursor:
+                    raise e
+                return d
+            return page
+
+        def repeated(cursor, d):
+            return {**d, "response_metadata": {"next_cursor": "c200"}}
+
+        for n, page, last, calls in (
+                (3000, None, 200 * wm.REPLY_PAGES, wm.REPLY_PAGES),
+                (450, failing(wm.SlackError("xoxp-secret")), 200, 2),
+                (450, failing(wm.RateLimited("conversations.replies")), 200, 2),
+                (450, repeated, 400, 2)):
+            with self.subTest(n=n, last=last):
+                ctx, text, cursors = self.long_thread(n, page)
+                self.assertEqual((ctx["thread"], len(cursors)), (dash.MSGS_MAX, calls))
+                self.assertIn("msg1\n", text)
+                self.assertIn(f"msg{last}\n    (newer replies may be missing: ", text)
+                self.assertIn("newer replies may be missing: ", ctx["note"])
+                self.assertNotIn("xoxp-secret", text + ctx["note"])
 
     def test_a_run_gathers_the_threads_of_its_mentions(self):
         self.hook("ok")
