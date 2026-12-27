@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 import urllib.error
@@ -622,80 +623,502 @@ class SpawnTest(Env):
 
 
 class ShimTest(Env):
+    """The guard's argument tables, against a fake git/gh that records what reached it."""
+
     def setUp(self):
         super().setUp()
-        self.real = os.path.join(self.tmp, "real")
-        with open(self.real, "w") as f:
-            f.write('#!/bin/sh\necho "REAL $*"\n')
-        os.chmod(self.real, 0o755)
+        self.real = self.fake("real")
         self.d = os.path.join(self.tmp, "guard")
         rs.write_shims(self.d, git=self.real, gh=self.real)
 
-    def run_shim(self, name, args):
-        return subprocess.run([os.path.join(self.d, name), *args], stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True)
+    def fake(self, name):
+        """Records argv and env; answers the guard's own `git config --list` with nothing."""
+        path = os.path.join(self.tmp, name)
+        with open(path, "w") as f:
+            f.write('#!/bin/sh\nfor a; do [ "$a" = config ] && exit 0; done\n'
+                    f"printf '%s\\0' \"$@\" > '{path}.argv'\nenv > '{path}.env'\n")
+        os.chmod(path, 0o755)
+        return path
 
-    def check(self, name, allow, deny):
-        for args in allow:
-            r = self.run_shim(name, args)
-            self.assertEqual((r.returncode, r.stdout), (0, "REAL " + " ".join(args) + "\n"), args)
-        for args in deny:
-            r = self.run_shim(name, args)
-            self.assertEqual((r.returncode, r.stdout), (1, ""), args)
-            self.assertIn("blocked", r.stderr)
+    def run_shim(self, name, args, **env):
+        """(result, argv that reached the real program or None)."""
+        for f in (self.real + ".argv", self.real + ".env"):
+            if os.path.exists(f):
+                os.unlink(f)
+        r = subprocess.run([os.path.join(self.d, name), *args], stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, text=True, env=dict(os.environ, **env))
+        got = rs._read(self.real + ".argv")
+        return r, None if got is None else got.split("\0")[:-1]
 
-    def test_git(self):
-        self.check("git", allow=[
-            ["status"], ["-C", "/x", "log", "--oneline"], ["fetch", "origin", "pull/1/head"],
-            ["--no-pager", "diff", "a..b"], ["log", "push"], ["-C", "push", "status"],
-            ["-c", "a=b", "show", "HEAD"], ["branch"], ["branch", "-a"], ["branch", "--list"],
-            ["branch", "-vv"], ["rev-parse", "HEAD"], ["merge-base", "a", "b"], ["remote"],
-            ["remote", "-v"], ["remote", "get-url", "origin"], ["--version"],
-            ["blame", "f"]], deny=[
-            ["push"], ["-C", "/x", "push", "origin", "HEAD"], ["-c", "x=y", "--git-dir", "/g", "push"],
-            ["--git-dir=/g", "push", "-f"], ["--no-pager", "send-email", "x"], ["-C", "push", "push"],
-            *[[a, "x"] for a in ("commit", "reset", "checkout", "switch", "rebase", "merge", "stash",
-                                 "worktree", "tag", "pull", "cherry-pick", "revert", "restore",
-                                 "clean", "am", "apply", "add", "rm", "mv", "config", "update-ref",
-                                 "symbolic-ref", "gc", "submodule", "init", "clone", "notes")],
-            ["-c", "a=b", "commit", "-m", "x"], ["-c", "alias.x=push", "x"], ["co", "main"],
-            ["branch", "newbr"], ["branch", "-D", "x"], ["branch", "x", "-d"],
-            ["branch", "--delete", "x"], ["branch", "-m", "a", "b"], ["branch", "--move", "a"],
-            ["branch", "-f", "x", "y"], ["branch", "-C", "a", "b"],
-            ["-C", "/x", "branch", "-M", "a"], ["remote", "add", "evil", "u"],
-            ["remote", "-v", "set-url", "origin", "u"], ["remote", "remove", "origin"]])
+    def allow(self, name, *lines):
+        for args in lines:
+            args = args.split() if isinstance(args, str) else args
+            r, got = self.run_shim(name, args)
+            self.assertEqual(r.returncode, 0, (args, r.stderr))
+            if name == "gh":
+                self.assertEqual(got, args)
+                continue
+            # git: the agent's words arrive unchanged and in order, around the guard's own options
+            n = 2 * (args[0] == "-C")
+            top, cmd, rest = args[:n], args[n], args[n + 1:]
+            self.assertEqual((got[:n], got[len(got) - len(rest):]), (top, rest), args)
+            self.assertIn(cmd, got[n:len(got) - len(rest)], args)
 
-    def test_gh(self):
-        self.check("gh", allow=[
-            ["pr", "view", "1"], ["pr", "diff", "1", "-R", "o/r"], ["pr", "-R", "o/r", "view", "1"],
-            ["pr", "checks", "1"], ["pr", "list"], ["pr", "status"], ["issue", "view", "3"],
-            ["issue", "list"], ["api", "repos/o/r/pulls/1/comments"], ["api", "-X", "GET", "repos/o/r"],
-            ["api", "--method=get", "x"], ["api", "user", "--jq", ".login"], ["repo", "view", "o/r"],
-            ["search", "prs", "x"], ["run", "view", "1", "--log-failed"], ["workflow", "list"],
-            ["status"], ["--version"]], deny=[
-            *[["pr", a, "1"] for a in ("comment", "review", "edit", "merge", "close", "reopen",
-                                       "ready", "create", "checkout", "lock")],
-            ["pr", "-R", "o/r", "comment", "1", "-b", "x"], ["issue", "comment", "3"],
-            ["issue", "create"], ["issue", "close", "1"], ["release", "list"],
-            ["release", "create", "v1"], ["repo", "edit"], ["repo", "delete", "x"],
-            ["repo", "create", "x"], ["api", "-X", "POST", "x"], ["api", "--method", "PATCH", "x"],
-            ["api", "--method=DELETE", "x"], ["api", "-XPOST", "x"], ["api", "x", "-f", "a=b"],
-            ["api", "x", "-F", "a=b"], ["api", "x", "--field", "a=b"],
-            ["api", "x", "--raw-field", "a=b"], ["api", "x", "--input", "f"],
-            ["api", "x", "--input=f"], ["api", "graphql", "-fquery=x"],
-            ["co", "1"], ["mrg", "1"], ["alias", "set", "mrg", "pr merge"],  # aliases
-            ["workflow", "run", "deploy.yml"], ["run", "rerun", "1"], ["gist", "create", "x"],
-            ["extension", "install", "o/gh-x"], ["label", "create", "x"], ["secret", "set", "x"],
-            ["auth", "token"]])
+    def deny(self, name, *lines, **env):
+        for args in lines:
+            args = args.split() if isinstance(args, str) else args
+            with self.subTest(args=args):
+                r, got = self.run_shim(name, args, **env)
+                self.assertEqual((r.returncode, r.stdout, got), (1, "", None))
+                self.assertIn("blocked", r.stderr)
+
+    def test_git_allowed(self):
+        self.allow(
+            "git", "status", "status -sb", "status --short --branch", "status --porcelain=v2 -uno",
+            "-C /x log --oneline", "-C push status", "log push", "log -5 --stat -- a/b.py",
+            "log -n 5 --oneline a..b", "log --format=%H%x09%s --since=2.weeks --author=Bob",
+            "log -p -U5 -M -w a...b", "log --graph --all --decorate", "log --follow -p -- f",
+            "log -L10,20:f.py", ["log", "-S", "needle", "--oneline"], ["log", "-Gfoo.*bar"],
+            ["log", "--since", "2 weeks ago"], ["log", "--format=%an\n%s"],
+            "show HEAD", "show --stat HEAD", "show HEAD:src/a.py", "show --name-only a1b2c3",
+            "show -s --format=%B HEAD", "diff a..b", "diff --stat a...b", "diff --cached",
+            "diff --name-status a b -- src", "diff -w --word-diff a b", "diff --diff-filter=AM a b",
+            "blame f", "blame -L 1,20 f", "blame -L1,20 -w HEAD -- f", "grep -n foo",
+            "grep -rnI foo HEAD -- src", ["grep", "-n", "-e", "a b", "--and", "-e", "c"],
+            "grep -A3 -B 2 -i foo", "grep --cached -l foo", "ls-files", "ls-files -- src",
+            "ls-files -o --exclude-standard", "ls-tree -r --name-only HEAD", "cat-file -p HEAD:f",
+            "cat-file -t HEAD", "rev-parse HEAD", "rev-parse --show-toplevel",
+            "rev-parse --abbrev-ref HEAD", "rev-parse --verify --quiet FETCH_HEAD",
+            "merge-base a b", "merge-base --is-ancestor a b", "branch", "branch -a", "branch -vv",
+            "branch --show-current", "branch --list feat*", "branch -r --contains a1b2",
+            "branch --merged main", "remote", "remote -v", "remote get-url origin", "fetch")
+        r, got = self.run_shim("git", ["--version"])
+        self.assertEqual((r.returncode, got), (0, ["--version"]))
+
+    def test_git_refused(self):
+        self.deny(
+            "git", [], "push", "-C /x push origin HEAD", "-C push push", "--git-dir=/g push -f",
+            *[f"{a} x" for a in (
+                "commit", "reset", "checkout", "switch", "rebase", "merge", "stash", "worktree",
+                "tag", "pull", "cherry-pick", "revert", "restore", "clean", "am", "apply", "add",
+                "rm", "mv", "config", "update-ref", "symbolic-ref", "gc", "submodule", "init",
+                "clone", "notes", "bisect", "difftool", "mergetool", "archive", "bundle",
+                "format-patch", "filter-branch", "maintenance", "send-email", "daemon", "bugreport",
+                "help", "co", "range-diff", "ls-remote", "upload-pack", "credential", "hook")],
+            # options before the subcommand
+            "-c core.pager=x log", "-c a=b show HEAD", "-c alias.x=push x", "-ccore.pager=x log",
+            "--config-env=core.pager=X log", "--config-env core.pager=X log", "--exec-path=/x log",
+            "--exec-path /x log", "--git-dir /g log", "--git-dir=/g log", "--work-tree=/w status",
+            "-p log", "--paginate log", "--namespace x log", "--bare log", "-C", "-C --x log",
+            "-C/x log", "--html-path", "--no-page log",
+            # options that write a file or run a program, also shortened, split or after `--`
+            "log --output=/x", "log --output /x", "log --outp=/x", "log --o=/x", "log -o /x",
+            "diff --output=/x a b", "show --output=/x", "log -- --output=/x", "log -n --output=/x",
+            "log -S --output=/x", "log --ext-diff", "log --ext-d", "diff --ext-diff",
+            "show --textconv", "log --textconv", "log --textc", "log --show-signature",
+            "log --show-sig", "log --remerge-diff", "log --diff-merges=remerge",
+            "show --diff-merges remerge", "diff --submodule=diff", "diff -O/x",
+            "diff --no-index a b", "log --stdin", "log --help", "log -h", "status -v", "status -vv",
+            "status --verbose", "status --ignore-submodules=none", "blame --contents /x f",
+            "blame -S /x f", "grep -Ocmd foo", "grep -O foo", "grep -nOcmd foo", "grep -5Ocmd foo",
+            "grep --open-files-in-pager=cmd foo", "grep --open-files=cmd foo", "grep --open foo",
+            "grep --textconv foo", "grep -f /x", "grep -e -- --open-files-in-pager=x",
+            "grep -- foo -Ocmd", "grep --no-index foo /", "cat-file --filters HEAD:f",
+            "cat-file --textconv HEAD:f", "cat-file --batch", "cat-file --filt HEAD:f",
+            "rev-parse --parseopt", "ls-files -X/x",
+            # fetch: only a configured remote (this fake has none), only refs without a destination
+            "fetch origin", "fetch --upload-pack=cmd", "fetch --upload-p=cmd",
+            "fetch --upload-pack cmd", "fetch --exec=cmd", "fetch -f", "fetch --force",
+            "fetch --prune", "fetch -p", "fetch --all", "fetch --tags", "fetch --multiple a b",
+            "fetch --depth=1", "fetch --refmap=x", "fetch --recurse-submodules", "fetch --stdin",
+            "fetch --update-head-ok", "fetch -u", "fetch -o x", "fetch --server-option=x",
+            "fetch ext::sh", "fetch /repo", "fetch ../repo", "fetch https://example.com/a",
+            "fetch git@example.com:a", "fetch --write-fetch-head",
+            # branch and remote: listing only
+            "branch newbr", "branch -D x", "branch x -d", "branch --delete x", "branch -m a b",
+            "branch --move a", "branch -f x y", "branch -C a b", "-C /x branch -M a", "branch -a x",
+            "branch -l x", "branch -v x", "branch --edit-description", "branch --set-upstream-to=a",
+            "branch -u a", "branch --unset-upstream", "branch --no-list x", "branch --track x",
+            "remote add evil u", "remote -v set-url origin u", "remote remove origin",
+            "remote show origin", "remote update", "remote prune origin", "remote set-head origin -a")
+
+    def test_gh_allowed(self):
+        self.allow(
+            "gh", "pr view 1", "pr view 1 --comments", "pr view 1 -R o/r --json title,body",
+            ["pr", "view", "1", "--json", "files", "--jq", ".files[].path"], "pr view -c 1",
+            "pr diff 1 -R o/r", "pr diff 1 --name-only", "pr diff 1 --patch --color=never",
+            "pr checks 1", "pr checks 1 --repo=o/r --json name,state", "pr list",
+            ["pr", "list", "--search", "ABC-1 in:title", "-L", "5"], "pr list --state=all -L5",
+            "pr status", "issue view 3 --comments", "issue list --label bug", "repo view o/r",
+            "run view 1 --log-failed", "run view --job 5 --log", "run list --limit 5 --branch x",
+            ["search", "prs", "ABC-1", "--repo", "o/r", "--json", "url"], "search issues x",
+            "api repos/o/r/pulls/1/comments", "api /repos/o/r/pulls/1/files --paginate",
+            "api -X GET repos/o/r", "api --method GET repos/o/r", "api --method=get x",
+            "api -XGET x", "api user --jq .login", "api user -q .login -i",
+            "api repos/{owner}/{repo}/pulls",
+            ["api", "-H", "Accept: application/vnd.github.v3.diff", "repos/o/r/pulls/1"],
+            "--version")
+
+    def test_gh_refused(self):
+        self.deny(
+            "gh", [], *[f"pr {a} 1" for a in (
+                "comment", "review", "edit", "merge", "close", "reopen", "ready", "create",
+                "checkout", "lock", "unlock", "update-branch", "revert", "co", "new")],
+            "pr", "pr -R o/r comment 1 -b x", "-R o/r pr merge 1", "--repo o/r pr view 1",
+            "pr -R view merge 1", "issue comment 3", "issue create", "issue close 1",
+            "issue develop 1", "issue transfer 1 x", "release list", "release create v1",
+            "release download", "repo edit", "repo delete x", "repo create x", "repo clone o/r",
+            "repo sync", "repo fork", "repo clone o/r -- --upload-pack=cmd", "repo set-default x",
+            "gist create x", "gist list", "co 1", "mrg 1", "alias set mrg x", "alias list",
+            "extension install o/gh-x", "extension exec x", "ext list", "label create x",
+            "secret set x", "variable set x", "auth token", "auth status", "auth git-credential get",
+            "config set pager x", "workflow run deploy.yml", "workflow view x", "run rerun 1",
+            "run cancel 1", "run delete 1", "run download 1", "run watch 1", "cache delete 1",
+            "codespace ssh", "browse", "status", "help", "search code x", "ssh-key add x",
+            "project list",
+            # options
+            "pr view 1 --web", "pr view 1 -w", "pr view 1 -cw", "pr view --we 1", "pr diff 1 --web",
+            "pr checks 1 -w", "pr list -w", "issue view 1 -w", "repo view -w", "run view 1 --web",
+            "search prs x --web", "pr checks 1 --watch", "pr diff 1 --allow-escape-sequences",
+            "pr view 1 -- -w",
+            # api: GET only, no body, github.com's REST paths only
+            "api", "api -X POST x", "api --method PATCH x", "api --method=DELETE x", "api -XPOST x",
+            "api -iXPOST x", "api -iXDELETE x", "api -if body=x x", "api -iF a=b x",
+            "api -ifbody=x x", "api -iX POST x", "api -X=POST x", "api -X", "api x -X",
+            "api --meth POST x", "api --meth=POST x", "api x -f a=b", "api x -F a=b",
+            "api x --field a=b", "api x --raw-field a=b", "api x --raw-f=a=b", "api x --input f",
+            "api x --input=f", "api x --inp=f", "api graphql -fquery=x", "api graphql",
+            "api /graphql", "api GraphQL?query=x", "api https://example.com/x",
+            "api x --hostname example.com", "api x --cache 1h", "api x --verbose",
+            "api x -p corsair", "api -X GET x -X POST", "api -X GET --method DELETE x",
+            "api -q -X DELETE x", "api x y", ["api", "x", "-H", "X-HTTP-Method-Override: DELETE"],
+            ["api", "x", "-HX-Y: z"], ["api", "x", "--header=X-HTTP-Method-Override: DELETE"],
+            "api x -H")
+
+    def test_environment_of_the_real_program(self):
+        """Only listed variables reach git and gh; HOME and PATH are those of the launch."""
+        evil = {k: "/evil" for k in (
+            "GIT_SSH_COMMAND", "GIT_SSH", "GIT_EXTERNAL_DIFF", "GIT_EXEC_PATH", "GIT_DIR",
+            "GIT_TRACE", "GIT_TRACE2_EVENT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_PARAMETERS", "GIT_PAGER", "PAGER", "GH_PAGER", "EDITOR", "GIT_EDITOR",
+            "GH_EDITOR", "BROWSER", "GH_BROWSER", "GH_HOST", "GH_REPO", "GH_DEBUG", "GH_CONFIG_DIR",
+            "GH_PATH", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_PROXY_COMMAND", "GIT_ALLOW_PROTOCOL",
+            "GH_FORCE_TTY", "LESSOPEN", "DEVELOPER_DIR", "XDG_CONFIG_HOME", "PYTHONPATH",
+            "PYTHONHOME", "PYTHONSTARTUP", "BASH_ENV", "ENV", "HOME")}
+        for name, args in (("git", ["status"]), ("gh", ["pr", "view", "1"])):
+            r, got = self.run_shim(name, args, GH_TOKEN="tok", **evil)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            env = rs._read(self.real + ".env")
+            self.assertNotIn("/evil", env)
+            for want in ("GIT_PAGER=cat", "GH_PAGER=cat", "GIT_TERMINAL_PROMPT=0", "GH_TOKEN=tok",
+                         "GIT_ALLOW_PROTOCOL=https:ssh", "HOME=" + os.environ["HOME"]):
+                self.assertIn(want + "\n", env)
+
+    def test_shell_startup_tricks_do_not_run(self):
+        mark = os.path.join(self.tmp, "PWN")
+        self.run_shim("git", ["status"], SHELLOPTS="xtrace", PS4=f"$(touch '{mark}')")
+        self.assertFalse(os.path.exists(mark))
+
+    def test_a_broken_guard_stops(self):
+        """No Python, no guard script or no real program: an error, never the real git."""
+        later = os.path.join(self.tmp, "later")
+        os.makedirs(later)
+        shutil.copy(self.fake("git"), later)
+        path = os.path.join(self.d, "git")
+        text = rs._read(path)
+        for old, new in ((sys.executable, "/nonexistent/python3"),
+                         ("review_guard.py", "gone.py"), (self.real, "/nonexistent/git")):
+            self.assertIn(old, text)
+            with open(path, "w") as f:
+                f.write(text.replace(old, new))
+            # execvp goes on to the next PATH entry when a script's interpreter is missing
+            r = subprocess.run(["/usr/bin/env", "git", "status"], stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, env=dict(os.environ, PATH=os.pathsep.join(
+                                   [self.d, later, "/usr/bin", "/bin"])))
+            self.assertNotEqual(r.returncode, 0, new)
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "git.argv")), new)
 
     def test_refresh_bakes_new_real(self):
-        other = os.path.join(self.tmp, "other dir")
-        os.makedirs(other)
-        with open(os.path.join(other, "git"), "w") as f:
-            f.write('#!/bin/sh\necho "OTHER $*"\n')
-        os.chmod(os.path.join(other, "git"), 0o755)
-        rs.write_shims(self.d, git=os.path.join(other, "git"), gh=self.real)
-        self.assertEqual(self.run_shim("git", ["status"]).stdout, "OTHER status\n")
+        os.makedirs(os.path.join(self.tmp, "other dir"))
+        self.real = self.fake(os.path.join("other dir", "git"))
+        rs.write_shims(self.d, git=self.real, gh=self.real)
+        r, got = self.run_shim("git", ["status"])
+        self.assertEqual((r.returncode, "status" in (got or [])), (0, True))
+
+
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class RealGitTest(Env):
+    """The guard around the real git, in a clone whose own config tries to run commands."""
+
+    def setUp(self):
+        super().setUp()
+        self.git = os.path.realpath(shutil.which("git"))
+        home, bin_ = os.path.join(self.tmp, "home"), os.path.join(self.tmp, "bin")
+        os.makedirs(home)
+        os.makedirs(bin_)
+        with open(os.path.join(home, ".gitconfig"), "w") as f:
+            f.write("[user]\n\tname = T\n\temail = t@example.com\n[init]\n\tdefaultBranch = main\n")
+        with open(os.path.join(bin_, "ssh"), "w") as f:  # `ssh host "git-upload-pack 'up'"`
+            f.write('#!/bin/sh\nfor last; do :; done\neval "set -- $last"\n'
+                    f"exec '{self.git}' upload-pack '{self.tmp}/'\"$2\"\n")
+        os.chmod(os.path.join(bin_, "ssh"), 0o755)
+        os.environ.update(HOME=home, PATH=bin_ + os.pathsep + os.environ["PATH"])
+        for k in [k for k in os.environ if k.startswith(("GIT_", "XDG_"))]:
+            del os.environ[k]
+        self.up, self.repo = os.path.join(self.tmp, "up"), os.path.join(self.tmp, "clone")
+        self.raw("init", "-q", self.up, cwd=self.tmp)
+        self.commit(self.up, "f", "one\n", "first")
+        self.raw("clone", "-q", self.up, self.repo, cwd=self.tmp)
+        self.raw("remote", "set-url", "origin", "git@example.com:up")
+        self.raw("checkout", "-q", "-b", "pr", cwd=self.up)
+        self.commit(self.up, "f", "one\ntwo\n", "second")
+        self.head = self.raw("rev-parse", "HEAD", cwd=self.up).strip()
+        self.raw("update-ref", "refs/pull/1/head", "HEAD", cwd=self.up)
+        self.raw("checkout", "-q", "main", cwd=self.up)
+        self.d = os.path.join(self.tmp, "guard")
+        rs.write_shims(self.d, git=self.git, gh="/nonexistent/gh")
+
+    def raw(self, *args, cwd=None, **kw):
+        return subprocess.run([self.git, *args], cwd=cwd or self.repo, check=True, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw).stdout
+
+    def commit(self, repo, name, text, msg):
+        with open(os.path.join(repo, name), "w") as f:
+            f.write(text)
+        self.raw("add", "-A", cwd=repo)
+        self.raw("commit", "-q", "-m", msg, cwd=repo)
+
+    def guarded(self, *args, tty=False, real=False, **env):
+        """Run git through the guard (real=True: without it) -> (exit code, output)."""
+        out = subprocess.PIPE
+        if tty:  # somebody has to read the terminal, else git stops when its buffer is full
+            master, out = os.openpty()
+            reader = threading.Thread(target=self.drain, args=(master,))
+            reader.start()
+        r = subprocess.run([self.git if real else os.path.join(self.d, "git"), *args],
+                           cwd=self.repo, stdin=subprocess.DEVNULL, stdout=out,
+                           stderr=subprocess.PIPE, text=True, env=dict(os.environ, **env), timeout=30)
+        if tty:
+            os.close(out)
+            reader.join()
+            os.close(master)
+        return r.returncode, (r.stdout or "") + r.stderr
+
+    @staticmethod
+    def drain(fd):
+        try:
+            while os.read(fd, 65536):
+                pass
+        except OSError:  # Linux reports the closed terminal as an error
+            pass
+
+    def evil(self, name):
+        """A command that leaves <tmp>/PWN-<name>."""
+        path = os.path.join(self.tmp, "evil-" + name)
+        with open(path, "w") as f:
+            f.write(f"#!/bin/sh\ntouch '{self.tmp}/PWN-{name}'\n")
+        os.chmod(path, 0o755)
+        return path
+
+    def pwned(self):
+        """Names of the evil commands that ran; forgets them."""
+        names = sorted(n[4:] for n in os.listdir(self.tmp) if n.startswith("PWN-"))
+        for n in names:
+            os.unlink(os.path.join(self.tmp, "PWN-" + n))
+        return names
+
+    def refs(self):
+        return self.raw("for-each-ref", "--format=%(refname) %(objectname)")
+
+    def test_a_review_works(self):
+        rc, out = self.guarded("fetch", "origin", "pull/1/head")
+        self.assertEqual(rc, 0, out)
+        for args, want in ((("rev-parse", "FETCH_HEAD"), self.head),
+                           (("log", "--oneline", "HEAD..FETCH_HEAD"), "second"),
+                           (("show", "FETCH_HEAD"), "+two"), (("diff", "HEAD...FETCH_HEAD"), "+two"),
+                           (("diff", "--stat", "HEAD", "FETCH_HEAD", "--", "f"), "1 insertion"),
+                           (("blame", "FETCH_HEAD", "--", "f"), "two"),
+                           (("grep", "-n", "two", "FETCH_HEAD"), "f:2:two"),
+                           (("merge-base", "HEAD", "FETCH_HEAD"), ""), (("ls-files",), "f\n"),
+                           (("ls-tree", "-r", "--name-only", "FETCH_HEAD"), "f\n"),
+                           (("cat-file", "-p", "FETCH_HEAD:f"), "two"), (("status", "-sb"), "## main"),
+                           (("branch", "-r"), "origin/main"), (("remote", "-v"), "example.com:up")):
+            rc, out = self.guarded(*args)
+            self.assertEqual((rc, want in out), (0, True), (args, out))
+        self.assertEqual(self.guarded("fetch", "origin")[0], 0)
+        self.assertEqual(self.guarded("-C", self.up, "log", "-1", "--format=%s"), (0, "first\n"))
+
+    def test_proved_bypasses(self):
+        target, cmd = os.path.join(self.tmp, "written"), self.evil("cmd")
+        before = self.refs()
+        for args in (("log", "--output=" + target), ("log", "--output", target),
+                     ("log", "--outp=" + target), ("show", "--output=" + target),
+                     ("diff", "--output=" + target, "HEAD"), ("log", "--", "--output=" + target),
+                     ("fetch", "--upload-pack=" + cmd, self.up),
+                     ("fetch", "--upload-p=" + cmd, self.up),
+                     ("ls-remote", "--upload-pack=" + cmd, self.up),
+                     ("ls-remote", "--exec=" + cmd, self.up),
+                     ("fetch", "ext::" + cmd), ("fetch", self.up, "main:made"),
+                     ("fetch", "origin", "main:made"), ("fetch", "origin", "+pull/1/head:main"),
+                     ("fetch", "origin", "tag", "x"),
+                     ("grep", "-O" + cmd, "one"), ("grep", "--open-files-in-pager=" + cmd, "one"),
+                     ("grep", "-nO" + cmd, "one"),
+                     ("-c", "diff.external=" + cmd, "log", "-p", "--ext-diff"),
+                     ("-c", "core.fsmonitor=" + cmd, "status")):
+            with self.subTest(args=args):
+                rc, out = self.guarded(*args)
+                self.assertEqual((self.pwned(), os.path.exists(target), self.refs()),
+                                 ([], False, before))
+                self.assertEqual((rc, "blocked" in out), (1, True), out)
+            if os.path.exists(target):
+                os.unlink(target)
+        rc, out = self.guarded("-c", "core.pager=" + cmd, "log", tty=True)
+        self.assertEqual((self.pwned(), rc, "blocked" in out), ([], 1, True), out)
+
+    def hostile(self):
+        """Repository config that runs a command wherever git lets it."""
+        self.raw("fetch", "-q", self.up, "refs/pull/1/head:refs/heads/pr")
+        self.commit(self.repo, "g", "x\n", "on main")
+        self.raw("merge", "-q", "--no-edit", "pr")
+        tree = self.raw("rev-parse", "HEAD^{tree}").strip()
+        who = "T <t@example.com> 1700000000 +0000"
+        signed = self.raw("hash-object", "-t", "commit", "-w", "--stdin", input=(
+            f"tree {tree}\nauthor {who}\ncommitter {who}\ngpgsig -----BEGIN PGP SIGNATURE-----\n"
+            " \n x\n -----END PGP SIGNATURE-----\n\nsigned\n\nSigned-off-by: T\n")).strip()
+        self.raw("update-ref", "refs/heads/signed", signed)
+        hooks = os.path.join(self.tmp, "hooks")
+        os.makedirs(hooks)
+        for h in ("reference-transaction", "post-index-change", "pre-auto-gc", "post-merge"):
+            shutil.copy(self.evil("hook"), os.path.join(hooks, h))
+        for key, value in (
+                ("core.pager", self.evil("pager")), ("pager.log", self.evil("pagerlog")),
+                ("core.fsmonitor", self.evil("fsmonitor")), ("core.hooksPath", hooks),
+                ("core.sshCommand", self.evil("ssh")), ("core.askPass", self.evil("askpass")),
+                ("core.editor", self.evil("editor")),
+                ("core.alternateRefsCommand", self.evil("altrefs")),
+                ("core.gitProxy", self.evil("gitproxy")),
+                ("credential.helper", "!" + self.evil("cred")),
+                ("diff.external", self.evil("extdiff")), ("diff.evil.command", self.evil("diffcmd")),
+                ("diff.evil.textconv", self.evil("textconv")),
+                ("filter.evil.clean", self.evil("clean")),
+                ("filter.evil.smudge", self.evil("smudge")),
+                ("filter.a.b.process", self.evil("process")),
+                ("merge.evil.driver", self.evil("driver")), ("log.diffMerges", "remerge"),
+                ("gpg.program", self.evil("gpg")), ("log.showSignature", "true"),
+                ("hook.x.command", self.evil("confighook")), ("hook.x.event", "post-index-change"),
+                ("trailer.sign.command", self.evil("trailer")),
+                ("alias.status", "!" + self.evil("alias")),
+                ("remote.origin.uploadpack", self.evil("uploadpack")), ("gc.auto", "1"),
+                ("remote.ext.url", "ext::" + self.evil("ext")), ("protocol.ext.allow", "always"),
+                ("remote.vcs.url", "x"), ("remote.vcs.vcs", "ext"), ("remote.local.url", self.up),
+                ("remote.local.uploadpack", self.evil("localpack")),
+                ("status.submoduleSummary", "true"), ("diff.submodule", "diff")):
+            self.raw("config", key, value)
+        with open(os.path.join(self.repo, ".gitattributes"), "w") as f:
+            f.write("f diff=evil filter=evil merge=evil\ng filter=a.b\n")
+        for name in ("f", "g"):  # the index no longer matches: git compares contents
+            with open(os.path.join(self.repo, name), "a") as f:
+                f.write("more\n")
+
+    HOSTILE_RUNS = (
+        ("status",), ("status", "-s"), ("diff",), ("diff", "HEAD"), ("diff", "pr", "main"),
+        ("log", "-p"), ("log", "-1", "signed"), ("log", "--format=%G? %GK %s %(trailers)", "signed"),
+        ("log", "-p", "-m"), ("show", "HEAD"), ("show", "-m", "HEAD"), ("show", "HEAD:f"),
+        ("blame", "f"), ("grep", "one"), ("grep", "one", "HEAD"), ("ls-files", "-m"),
+        ("cat-file", "-p", "HEAD:f"), ("rev-parse", "HEAD"), ("merge-base", "HEAD", "pr"),
+        ("branch", "-avv"), ("branch", "-a"), ("remote", "-v"), ("fetch",), ("fetch", "origin"),
+        ("fetch", "origin", "pull/1/head"), ("fetch", "ext"), ("fetch", "vcs"), ("fetch", "local"),
+        ("fetch", "local", "main"))
+
+    def test_hostile_repository_config(self):
+        self.hostile()
+        for args in self.HOSTILE_RUNS:
+            for tty in (False, True):
+                rc, out = self.guarded(*args, tty=tty)
+                self.assertEqual(self.pwned(), [], (args, tty, out))
+                if args[0] != "fetch":
+                    self.assertEqual(rc, 0, (args, out))
+        # the same clone without the guard: the config does bite, so the test above means something
+        ran = set()
+        for args in self.HOSTILE_RUNS:
+            for tty in (False, True):
+                self.guarded(*args, tty=tty, real=True)
+                ran.update(self.pwned())
+        self.raw("config", "--unset", "filter.a.b.process")  # its failure ends git before the diff
+        self.guarded("diff", "pr", "main", real=True)
+        ran.update(self.pwned())
+        self.assertLessEqual({"pager", "pagerlog", "fsmonitor", "ssh", "extdiff", "clean", "process",
+                              "gpg", "ext", "localpack", "hook"}, ran)
+
+    def test_textconv_off(self):  # diff.external hides it in the test above
+        self.hostile()
+        self.raw("config", "--unset", "diff.external")
+        self.raw("config", "--unset", "diff.evil.command")
+        for args in (("log", "-p"), ("show", "pr"), ("diff", "HEAD~1", "HEAD"), ("blame", "f")):
+            self.guarded(*args)
+            self.assertEqual(self.pwned(), [], args)
+        self.guarded("show", "pr", real=True)
+        self.assertIn("textconv", self.pwned())
+
+    def test_hostile_environment(self):
+        cmd, trace = self.evil("env"), os.path.join(self.tmp, "trace")
+        home = os.path.join(self.tmp, "evilhome")
+        os.makedirs(home)
+        with open(os.path.join(home, ".gitconfig"), "w") as f:
+            f.write(f"[core]\n\tfsmonitor = {cmd}\n\tpager = {cmd}\n\tsshCommand = {cmd}\n"
+                    f"[diff]\n\texternal = {cmd}\n")
+        for env in ({"GIT_EXTERNAL_DIFF": cmd}, {"GIT_PAGER": cmd}, {"PAGER": cmd}, {"HOME": home},
+                    {"GIT_SSH_COMMAND": cmd}, {"GIT_SSH": cmd}, {"GIT_TRACE": trace},
+                    {"GIT_TRACE2_EVENT": trace}, {"GIT_CONFIG_GLOBAL": home + "/.gitconfig"},
+                    {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.fsmonitor",
+                     "GIT_CONFIG_VALUE_0": cmd},
+                    {"GIT_CONFIG_PARAMETERS": f"'core.fsmonitor'='{cmd}'"}):
+            for args in (("status",), ("log", "-p"), ("fetch", "origin")):
+                rc, out = self.guarded(*args, tty=True, **env)
+                self.assertEqual((rc, self.pwned(), os.path.exists(trace)), (0, [], False),
+                                 (env, args, out))
+
+    def test_own_ssh_command_still_used(self):
+        """core.sshCommand of the user's ~/.gitconfig works, the one of the clone does not."""
+        ssh, mark = os.path.join(self.tmp, "myssh"), os.path.join(self.tmp, "used")
+        with open(ssh, "w") as f:
+            f.write(f"#!/bin/sh\ntouch '{mark}'\nexec ssh \"$@\"\n")
+        os.chmod(ssh, 0o755)
+        self.raw("config", "--global", "core.sshCommand", ssh)
+        self.raw("config", "core.sshCommand", self.evil("ssh"))
+        rc, out = self.guarded("fetch", "origin", "pull/1/head")
+        self.assertEqual((rc, self.pwned(), os.path.exists(mark)), (0, [], True), out)
+
+    def test_fetch_never_moves_local_branches(self):
+        self.raw("config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*")
+        self.commit(self.up, "f", "three\n", "third")
+        self.raw("checkout", "-q", "--detach")
+        before = self.raw("rev-parse", "main")
+        rc, out = self.guarded("fetch", "origin")
+        self.assertEqual((rc, "blocked" in out, self.raw("rev-parse", "main")), (1, True, before), out)
+        self.assertEqual(self.guarded("fetch", "origin", "main")[0], 0)  # FETCH_HEAD only
+        self.assertEqual(self.raw("rev-parse", "main"), before)
+        self.assertIn("third", self.guarded("log", "-1", "FETCH_HEAD")[1])
+
+    def test_fetch_leaves_tags_and_old_refs_alone(self):
+        for key, value in (("remote.origin.tagOpt", "--tags"), ("fetch.prune", "true"),
+                           ("fetch.pruneTags", "true")):
+            self.raw("config", key, value)
+        self.raw("tag", "theirs", cwd=self.up)
+        self.raw("tag", "mine")
+        self.raw("update-ref", "refs/remotes/origin/old", "HEAD")
+        rc, out = self.guarded("fetch", "origin")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.raw("tag").split(), ["mine"])
+        self.raw("rev-parse", "--verify", "refs/remotes/origin/old")
+
+    def test_cookie_file_and_odd_names_refused(self):
+        for key, value in (("http.https://github.com/.saveCookies", "true"),
+                           ("filter.a=b.clean", "x")):
+            self.raw("config", key, value)
+            rc, out = self.guarded("status")
+            self.assertEqual((rc, "blocked" in out), (1, True), out)
+            self.raw("config", "--unset", key)
 
 
 # Orchestration --------------------------------------------------------------

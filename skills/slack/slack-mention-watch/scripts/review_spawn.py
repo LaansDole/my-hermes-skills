@@ -27,9 +27,10 @@ SLACK_REVIEW_JEV=1 + TYPESAFE_API_KEY asks TypeSafe Jev about regex-positive men
 p(review) < SLACK_REVIEW_JEV_MIN (0.8) -> `skipped (not a review request (jev p))`. Jev
 errors -> the regex decides. One row per call in SLACK_REVIEW_JEV_LOG.
 
-Every agent runs with git/gh guard wrappers first on PATH (SLACK_REVIEW_GUARD_DIR): they run only
-allowlisted read-only git/gh commands (status/diff/log/show/fetch/..., gh pr view/diff/checks,
-GET-only api, ...) and block the rest. SLACK_REVIEW_GUARD=0 turns that off (not recommended).
+Every agent runs with git/gh guard wrappers first on PATH (SLACK_REVIEW_GUARD_DIR). They call
+review_guard.py, which runs only listed read-only git/gh commands (status/diff/log/show/fetch/...,
+gh pr view/diff/checks, GET-only api, ...) with listed options and blocks the rest.
+SLACK_REVIEW_GUARD=0 turns that off (not recommended).
 
 Env (process env first, then ~/.hermes/.env): SLACK_REVIEW_AGENT, SLACK_REVIEW_WORKDIR,
 SLACK_REVIEW_MODEL, SLACK_REVIEW_EFFORT (omp --thinking), SLACK_REVIEW_CMD (custom, with
@@ -513,94 +514,27 @@ def _bin(name):
     return shutil.which(name) or os.path.expanduser(f"~/.local/bin/{name}")
 
 
-# Guard wrappers first on every agent's PATH; @REAL@ = the real binary, baked in at write time.
-# Allowlists of read-only subcommands: aliases and anything unlisted are blocked.
-# ponytail: argv guards, not a sandbox (an absolute /usr/bin/git, `git -c core.pager=<cmd> log`
-# or `fetch <src>:<dst>` refspecs pass); upgrade to a read-only GitHub token if a run routes around.
-GIT_SHIM = """\
-#!/bin/sh
-# slack-review guard, rewritten by review_spawn.py on every launch (edits are lost).
-real=@REAL@
-deny() {
-  echo "slack-review guard: 'git $*' is blocked: review sessions are read-only." >&2
-  exit 1
-}
-skip= cmd=
-for a in "$@"; do
-  if [ -n "$skip" ]; then skip=; continue; fi
-  case "$cmd" in
-    branch)  # listing only: a name would create/delete, other flags may write
-      case "$a" in
-        -a|--all|-r|--remotes|-l|--list|-v|-vv|--verbose|--show-current|--no-color) continue ;;
-        *) deny "$@" ;;
-      esac ;;
-    remote)
-      case "$a" in
-        -v|--verbose) continue ;;
-        show|get-url) break ;;
-        *) deny "$@" ;;
-      esac ;;
-  esac
-  case "$a" in
-    -C|-c|--git-dir|--work-tree|--namespace|--config-env) skip=1 ;;
-    -*) ;;
-    branch|remote) cmd=$a ;;
-    status|diff|log|show|fetch|rev-parse|rev-list|merge-base|ls-files|ls-tree|ls-remote|\\
-cat-file|blame|grep|describe|shortlog|for-each-ref|show-ref|range-diff|name-rev|version|\\
-help) break ;;
-    *) deny "$@" ;;
-  esac
-done
-exec "$real" "$@"
-"""
-GH_SHIM = """\
-#!/bin/sh
-# slack-review guard, rewritten by review_spawn.py on every launch (edits are lost).
-real=@REAL@
-deny() {
-  echo "slack-review guard: 'gh $*' is blocked: review sessions are read-only on GitHub." >&2
-  exit 1
-}
-cmd= sub= skip=
-for a in "$@"; do
-  if [ -n "$skip" ]; then skip=; continue; fi
-  case "$a" in
-    -R|--repo) skip=1 ;;
-    -*) ;;
-    *) if [ -z "$cmd" ]; then cmd=$a; else sub=$a; break; fi ;;
-  esac
-done
-case "$cmd" in
-  ""|help|version|status|search) ;;
-  pr) case "$sub" in ""|view|diff|checks|list|status) ;; *) deny "$@" ;; esac ;;
-  issue) case "$sub" in ""|view|list|status) ;; *) deny "$@" ;; esac ;;
-  repo) case "$sub" in ""|view|list|clone) ;; *) deny "$@" ;; esac ;;
-  run|workflow) case "$sub" in ""|view|list) ;; *) deny "$@" ;; esac ;;
-  api)
-    prev=
-    for a in "$@"; do
-      case "$prev" in
-        -X|--method) case "$a" in [Gg][Ee][Tt]) ;; *) deny "$@" ;; esac ;;
-      esac
-      case "$a" in
-        -f|-F|--field|--raw-field|--input|-f?*|-F?*|--field=*|--raw-field=*|--input=*)
-          deny "$@" ;;
-        -X?*) case "${a#-X}" in [Gg][Ee][Tt]) ;; *) deny "$@" ;; esac ;;
-        --method=*) case "${a#--method=}" in [Gg][Ee][Tt]) ;; *) deny "$@" ;; esac ;;
-      esac
-      prev=$a
-    done ;;
-  *) deny "$@" ;;
-esac
-exec "$real" "$@"
-"""
+GUARD = os.path.join(HERE, "review_guard.py")
 
 
-def write_shims(d, git, gh):
-    """(Re)write the git/gh guard wrappers in d around the real binaries git and gh."""
+def write_shims(d, git, gh, search=None):
+    """(Re)write the git/gh guard wrappers in d: they run review_guard.py, which checks the
+    arguments and becomes the real binary git or gh. `search`: PATH for that binary.
+    bash -p and python -IS take no code from environment variables. Bash and not Python in the
+    first line: a caller that searches PATH itself skips a script whose interpreter is gone and
+    would run the real git; this way it gets an error."""
+    if not (sys.executable and os.path.isfile(GUARD)):
+        raise OSError("no Python or no review_guard.py")
     os.makedirs(d, exist_ok=True)
-    for name, body, real in (("git", GIT_SHIM, git), ("gh", GH_SHIM, gh)):
-        text, path = body.replace("@REAL@", shlex.quote(real)), os.path.join(d, name)
+    env = {k: os.environ[k] for k in ("XDG_CONFIG_HOME", "GH_CONFIG_DIR") if os.environ.get(k)}
+    env.update(HOME=os.path.expanduser("~"), PATH=search or os.environ.get("PATH", os.defpath))
+    shell = "/bin/bash -p" if os.path.exists("/bin/bash") else "/bin/sh"
+    for name, real in (("git", git), ("gh", gh)):
+        conf = json.dumps({"tool": name, "real": real, "env": env})
+        text = (f"#!{shell}\n# slack-review guard, rewritten by review_spawn.py on every launch "
+                f"(edits are lost).\nexec {shlex.quote(sys.executable)} -IS {shlex.quote(GUARD)} "
+                f"{shlex.quote(conf)} \"$@\"\n")
+        path = os.path.join(d, name)
         if _read(path) == text and os.access(path, os.X_OK):
             continue
         fd, tmp = tempfile.mkstemp(dir=d, prefix=f".{name}-")
@@ -622,7 +556,7 @@ def _guard_env(spawn_dir):
     git = shutil.which("git", path=clean) or "/usr/bin/git"
     gh = shutil.which(cfg("SLACK_REVIEW_GH") or "gh", path=clean) or "/opt/homebrew/bin/gh"
     try:  # absolute: a relative "real" binary would resolve back into the guard dir (loop)
-        write_shims(d, os.path.abspath(git), os.path.abspath(gh))
+        write_shims(d, os.path.abspath(git), os.path.abspath(gh), clean)
     except OSError as e:
         raise SpawnError(f"cannot write the git/gh guard: {e}", d)
     # PI_BASH_NO_LOGIN: omp's PTY bash runs `$SHELL -l -c`; macOS path_helper would then put
