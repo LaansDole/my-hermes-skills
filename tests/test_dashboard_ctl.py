@@ -212,6 +212,26 @@ class RemoteCtlTest(tr.FakeTailscale, unittest.TestCase):
         self.assertEqual(self.ctl("status").returncode, 0)  # the dashboard itself keeps running
         self.assertEqual(self.ctl("remote", "stop").stdout.strip(), "remote access off")
 
+    def test_second_start_does_not_take_our_own_share_for_another_program(self):
+        """While sharing is on, Tailscale itself answers on the node's address and port."""
+        self.world(status=tr.status_json(TailscaleIPs=["127.0.0.1"]))
+        port = free_port()
+        self.env["SLACK_DASHBOARD_REMOTE_PORT"] = str(port)
+        self.start_sharing()
+        tr.listener(self, "127.0.0.1", port)
+        r = self.ctl("remote", "start")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"already on: {tr.ORIGIN}:{port}", r.stdout)
+
+    def test_port_held_by_another_program_is_explained(self):
+        self.world(status=tr.status_json(TailscaleIPs=["127.0.0.1"]))
+        port = tr.listener(self, "127.0.0.1")
+        r = self.ctl("remote", "start", SLACK_DASHBOARD_REMOTE_PORT=str(port))
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"nother program on this Mac already uses port {port}", r.stdout)
+        self.assertFalse(self.state.exists())
+        self.assertEqual(self.serves(), [])
+
     def test_full_mode_is_named(self):
         r = self.ctl("remote", "start", SLACK_DASHBOARD_REMOTE_ACTIONS="1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

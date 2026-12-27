@@ -21,12 +21,14 @@ Settings (process env, then ~/.hermes/.env; none is required):
 """
 import argparse
 import http.client
+import ipaddress
 import json
 import math
 import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -47,6 +49,8 @@ ACTIONS = frozenset({"/api/followup", "/api/control"})  # start agents, pause cr
 BODY_MAX = 64 * 1024
 CLIENT_TIMEOUT, UPSTREAM_TIMEOUT = 30, 130  # seconds; a live fetch may take 120 s
 CLI_TIMEOUT, MAP_WAIT = 4, 6  # seconds: one tailscale call; for our mapping to show in the config
+PORT_WAIT = 0.3  # seconds for one connect to an address of this Mac: it answers at once or not at all
+OTHER_PORTS = (8443, 10443)  # suggested, in this order, when the HTTPS port is not free
 CHECK_EVERY, CHECK_FAILS = 60, 3  # serve config recheck: seconds between; bad ones in a row that stop us
 LOG_PER_MINUTE = 20  # refused requests written to the audit log per minute
 TOKEN = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -286,7 +290,8 @@ def _ts(cli, *args):
 
 
 def preflight(cli):
-    """(this Mac's ts.net DNS name, its own login) from `tailscale status --json`, or Refuse."""
+    """(this Mac's ts.net DNS name, its own login, its Tailscale addresses) from
+    `tailscale status --json`, or Refuse. Unknown addresses are no reason to refuse."""
     again = " then run this again."
     try:
         st = json.loads(_ts(cli, "status", "--json").stdout)
@@ -322,7 +327,15 @@ def preflight(cli):
     if not isinstance(login, str) or "@" not in login:
         raise Refuse("Tailscale did not report who is signed in on this Mac. Sign in again in "
                      "the Tailscale app," + again)
-    return dns, login
+    ips = me.get("TailscaleIPs")
+    return dns, login, [ip for ip in (ips if isinstance(ips, list) else ()) if _is_ip(ip)]
+
+
+def _is_ip(ip):
+    try:
+        return isinstance(ip, str) and bool(ipaddress.ip_address(ip))
+    except ValueError:
+        return False
 
 
 def serve_config(cli):
@@ -371,16 +384,41 @@ def mapped(conf, dns, port, gate_port):
     return False
 
 
-def check_free(conf, port):
+def port_held(ips, port):
+    """A program listens on this port on one of the node's own addresses. `tailscale serve` starts
+    all the same, but requests from this Mac then reach that program. A connect, not a bind: a
+    port below 1024 needs rights to bind on one address. A listener on 127.0.0.1 is not seen."""
+    for ip in ips:
+        try:
+            socket.create_connection((ip, port), timeout=PORT_WAIT).close()
+            return True
+        except OSError:
+            pass
+    return False
+
+
+def _free_port(conf, ips):
+    """The end of "set SLACK_DASHBOARD_REMOTE_PORT ...", with a port that would work now."""
+    for p in OTHER_PORTS:
+        if not (funnel_on(conf, p) or port_taken(conf, p) or port_held(ips, p)):
+            return f"to a free port, for example {p}, then run this again."
+    return "to a free port, then run this again."
+
+
+def check_free(conf, port, ips):
     if funnel_on(conf, port):
         raise Refuse(f"Tailscale Funnel (public internet) is on for port {port}. Remote access "
                      f"will not share the dashboard there. Turn it off yourself "
                      f"(tailscale funnel --https={port} off), or set SLACK_DASHBOARD_REMOTE_PORT "
-                     "to 8443, then run this again.")
+                     + _free_port(conf, ips))
     if port_taken(conf, port):
         raise Refuse(f"Tailscale already serves something on HTTPS port {port}; it is left as "
-                     "it is. Set SLACK_DASHBOARD_REMOTE_PORT to another port such as 8443, then run this "
-                     "again.")
+                     "it is. Set SLACK_DASHBOARD_REMOTE_PORT " + _free_port(conf, ips))
+    if port_held(ips, port):
+        raise Refuse(f"Another program on this Mac already uses port {port}, so the address would "
+                     "not reliably open the dashboard. To see which program: "
+                     f"lsof -nP -iTCP:{port} -sTCP:LISTEN\n"
+                     "Set SLACK_DASHBOARD_REMOTE_PORT " + _free_port(conf, ips))
 
 
 # --- lifetime ----------------------------------------------------------------------------------
@@ -543,9 +581,9 @@ def main(argv=None):
     try:
         conf = settings()
         cli = find_cli()
-        dns, login = preflight(cli)
+        dns, login, ips = preflight(cli)
         try:
-            check_free(serve_config(cli), conf["port"])
+            check_free(serve_config(cli), conf["port"], ips)
         except CheckFailed:
             raise Refuse("Tailscale did not show its serve config (tailscale serve status "
                          "--json). Update Tailscale, then run this again.") from None

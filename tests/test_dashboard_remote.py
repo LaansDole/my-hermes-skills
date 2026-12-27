@@ -594,7 +594,7 @@ class PreflightTest(FakeTailscale, unittest.TestCase):
         self.assertIn("run this again", str(e.exception))
 
     def test_ok(self):
-        self.assertEqual(remote.preflight(self.cli), (NAME, LOGIN))
+        self.assertEqual(remote.preflight(self.cli), (NAME, LOGIN, []))
         self.assertEqual(self.ts_calls(), [["status", "--json"]])
 
     def test_cli_lookup(self):
@@ -700,6 +700,7 @@ RUNNER = ("import importlib.util, os, sys, time\n"
           "s = importlib.util.spec_from_file_location('gate', %r)\n"
           "m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
           "m.CHECK_EVERY, m.MAP_WAIT = %r, %r\n"
+          "m.OTHER_PORTS = %r or m.OTHER_PORTS\n"
           "sys.exit(m.main(sys.argv[1:]))\n")
 
 
@@ -707,6 +708,13 @@ def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def listener(test, address, port=0):
+    """Another program that listens there until the test ends; returns its port."""
+    s = socket.create_server((address, port), family=socket.AF_INET6 if ":" in address else socket.AF_INET)
+    test.addCleanup(s.close)
+    return s.getsockname()[1]
 
 
 class LifecycleTest(FakeTailscale, unittest.TestCase):
@@ -718,8 +726,8 @@ class LifecycleTest(FakeTailscale, unittest.TestCase):
         self.log = self.home / "logs" / "slack-dashboard-remote.log"
         self.env = self.clean_env(self.home)
 
-    def gate(self, check_every=60, map_wait=5, **env):
-        code = RUNNER % (str(self.ts / "slept"), str(SCRIPT), check_every, map_wait)
+    def gate(self, check_every=60, map_wait=5, other_ports=None, **env):
+        code = RUNNER % (str(self.ts / "slept"), str(SCRIPT), check_every, map_wait, other_ports)
         p = subprocess.Popen([sys.executable, "-c", code,
                               "--upstream-port", str(free_port())], env={**self.env, **env},
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -898,6 +906,57 @@ class LifecycleTest(FakeTailscale, unittest.TestCase):
         p.send_signal(signal.SIGTERM)
         self.ended(p, 0, "signal")
         self.assertEqual({k: v for k, v in self.world()["serve"].items() if v}, OTHER)
+
+    # The node's "Tailscale addresses" are 127.0.0.1 and ::1 here: real sockets, no real tailnet.
+
+    def refused_port(self, port, other_ports):
+        p = self.gate(other_ports=other_ports, SLACK_DASHBOARD_REMOTE_PORT=str(port))
+        self.assertEqual(p.wait(15), 1)
+        self.assertFalse(any(c[0] == "serve" and c[1] != "status" for c in self.ts_calls()))
+        self.assertFalse(self.state.exists())
+        return p.stderr.read()
+
+    def test_port_held_by_another_program_is_refused(self):
+        self.world(status=status_json(TailscaleIPs=["127.0.0.1", "::1"]))
+        free = free_port()
+        for address in ("0.0.0.0", "::1"):  # every IPv4 address; only the node's IPv6 one
+            with self.subTest(address=address):
+                port = listener(self, address)
+                err = self.refused_port(port, (free,))
+                self.assertIn(f"nother program on this Mac already uses port {port}", err)
+                self.assertIn(f"lsof -nP -iTCP:{port} -sTCP:LISTEN", err)
+                self.assertIn(f"SLACK_DASHBOARD_REMOTE_PORT to a free port, for example {free},", err)
+
+    def test_suggested_port_is_one_that_works(self):
+        self.world(status=status_json(TailscaleIPs=["127.0.0.1"]))
+        held, held_too, served, free = (listener(self, "127.0.0.1"), listener(self, "127.0.0.1"),
+                                        free_port(), free_port())
+        self.world(serve={"TCP": {str(served): {"HTTPS": True}}})
+        for port in (held, served):  # another program has it; Tailscale serves something on it
+            with self.subTest(port=port):
+                self.assertIn(f"for example {free},", self.refused_port(port, (held_too, served, free)))
+                err = self.refused_port(port, (held_too, served))
+                self.assertIn("SLACK_DASHBOARD_REMOTE_PORT to a free port, then", err)
+                self.assertNotIn("for example", err)
+        self.world(serve={"AllowFunnel": {f"{NAME}:{served}": True}})
+        self.assertIn(f"for example {free},", self.refused_port(served, (held_too, served, free)))
+
+    def test_loopback_only_listener_is_no_conflict(self):
+        self.world(status=status_json(TailscaleIPs=["::1"]))
+        p = self.gate(SLACK_DASHBOARD_REMOTE_PORT=str(listener(self, "127.0.0.1")))
+        self.up(p)
+        p.send_signal(signal.SIGTERM)
+        self.ended(p, 0, "signal")
+
+    def test_missing_or_odd_tailscale_addresses_do_not_stop_a_start(self):
+        for fields in ({}, {"TailscaleIPs": None}, {"TailscaleIPs": 7}, {"TailscaleIPs": {"a": 1}},
+                       {"TailscaleIPs": [None, 5, [], "", "no address", "::1\0"]}):
+            with self.subTest(fields=fields):
+                self.world(status=status_json(**fields))
+                p = self.gate()
+                self.up(p)
+                p.send_signal(signal.SIGTERM)
+                self.ended(p, 0, "signal")
 
     def test_optional_expiry(self):
         p = self.gate(SLACK_DASHBOARD_REMOTE_HOURS="0.0003")  # about one second
