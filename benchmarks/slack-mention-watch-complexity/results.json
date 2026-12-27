@@ -1,0 +1,565 @@
+{
+ "version": "2.21.0",
+ "total": {
+  "lines": 6576,
+  "python_lines": 4624,
+  "code_lines": 3475,
+  "functions": 275,
+  "regexes": 38,
+  "launches": 17,
+  "complexity": 1648,
+  "test_lines": 6643,
+  "test_code_lines": 5663,
+  "tests": 445
+ },
+ "modules": {
+  "watch_mentions": {
+   "lines": 852,
+   "python_lines": 852,
+   "code_lines": 623,
+   "functions": 52,
+   "complexity": {
+    "sum": 298,
+    "median": 4.0,
+    "max": 33,
+    "over_10": 6,
+    "over_20": 2
+   },
+   "settings": [
+    "HERMES_DOTENV",
+    "SLACK_ALLOWED_USERS",
+    "SLACK_BOT_TOKEN",
+    "SLACK_HOME_CHANNEL",
+    "SLACK_MENTION_CATCHUP_MINS",
+    "SLACK_MENTION_DMS",
+    "SLACK_MENTION_IGNORE_USERS",
+    "SLACK_MENTION_JEV_LOG",
+    "SLACK_MENTION_JEV_SHADOW",
+    "SLACK_MENTION_LOOKBACK_MINS",
+    "SLACK_MENTION_REACT",
+    "SLACK_MENTION_REACT_DELAY_SECS",
+    "SLACK_MENTION_STATE_FILE",
+    "SLACK_MENTION_USER_ID",
+    "SLACK_USER_REACT_TOKEN",
+    "SLACK_USER_READ_TOKEN",
+    "TYPESAFE_API_KEY"
+   ],
+   "launches": [],
+   "locks": [],
+   "threads": [],
+   "regexes": 7,
+   "imports": [],
+   "files": [
+    "~/.hermes/scripts/.slack-mention-jev.jsonl",
+    "~/.hermes/scripts/.slack-mention-watch.json"
+   ]
+  },
+  "review_spawn": {
+   "lines": 1102,
+   "python_lines": 1102,
+   "code_lines": 848,
+   "functions": 56,
+   "complexity": {
+    "sum": 362,
+    "median": 4.0,
+    "max": 47,
+    "over_10": 9,
+    "over_20": 3
+   },
+   "settings": [
+    "JIRA_EMAIL",
+    "JIRA_TOKEN",
+    "JIRA_URL",
+    "SLACK_REVIEW_AGENT",
+    "SLACK_REVIEW_CMD",
+    "SLACK_REVIEW_DAYS",
+    "SLACK_REVIEW_DIR",
+    "SLACK_REVIEW_EFFORT",
+    "SLACK_REVIEW_GH",
+    "SLACK_REVIEW_GH_LOGIN",
+    "SLACK_REVIEW_GUARD",
+    "SLACK_REVIEW_GUARD_DIR",
+    "SLACK_REVIEW_ID_TIMEOUT",
+    "SLACK_REVIEW_INSTRUCTIONS",
+    "SLACK_REVIEW_JEV",
+    "SLACK_REVIEW_JEV_LOG",
+    "SLACK_REVIEW_JEV_MIN",
+    "SLACK_REVIEW_MAX_SPAWNS",
+    "SLACK_REVIEW_MODEL",
+    "SLACK_REVIEW_STATE",
+    "SLACK_REVIEW_TICKET_RE",
+    "SLACK_REVIEW_WORKDIR",
+    "TYPESAFE_API_KEY"
+   ],
+   "launches": [
+    "298 _run subprocess.run",
+    "715 _launch subprocess.Popen",
+    "1088 main subprocess.run"
+   ],
+   "locks": [],
+   "threads": [],
+   "regexes": 10,
+   "imports": [
+    "watch_mentions"
+   ],
+   "files": [
+    "~/.hermes/cache/slack-review-spawns",
+    "~/.hermes/scripts/.slack-review-jev.jsonl",
+    "~/.hermes/scripts/.slack-review-spawn.json"
+   ]
+  },
+  "dashboard": {
+   "lines": 3644,
+   "page": {
+    "first_line": 1689,
+    "lines": 1951,
+    "css": 457,
+    "js": 1423,
+    "html": 71
+   },
+   "python_lines": 1692,
+   "code_lines": 1262,
+   "functions": 110,
+   "complexity": {
+    "sum": 704,
+    "median": 4.0,
+    "max": 36,
+    "over_10": 20,
+    "over_20": 5
+   },
+   "settings": [
+    "HERMES_BIN",
+    "HERMES_DOTENV",
+    "HERMES_HOME",
+    "SLACK_DASHBOARD_ASK_CMD",
+    "SLACK_DASHBOARD_FOLLOWUP_CMD",
+    "SLACK_DASHBOARD_RETENTION_DAYS",
+    "SLACK_DASHBOARD_SESSIONS_CMD",
+    "SLACK_DASHBOARD_TRIAGE",
+    "SLACK_MENTION_STATE_FILE",
+    "SLACK_REVIEW_AGENT",
+    "SLACK_USER_READ_TOKEN"
+   ],
+   "launches": [
+    "809 _run_hook subprocess.run",
+    "952 _ask subprocess.run",
+    "1110 hook_sessions subprocess.run",
+    "1283 reviews subprocess.run",
+    "1315 _watcher subprocess.run",
+    "1341 _hermes subprocess.run",
+    "1442 prune_sessions run or subprocess.run"
+   ],
+   "locks": [
+    "496 threading.Lock"
+   ],
+   "threads": [
+    "1485 start_retention",
+    "1024 start_followup"
+   ],
+   "regexes": 15,
+   "imports": [
+    "watch_mentions"
+   ],
+   "routes": [
+    "/",
+    "/api/activity",
+    "/api/control",
+    "/api/followup",
+    "/api/followups",
+    "/api/live",
+    "/api/mentions",
+    "/api/replies",
+    "/api/reviews",
+    "/api/status",
+    "/api/triage",
+    "/api/waiting",
+    "/apple-touch-icon.png",
+    "/favicon.ico"
+   ],
+   "files": [
+    ".slack-dashboard-triage.json",
+    ".slack-mention-watch.json",
+    "slack-followup-files",
+    "slack_dashboard_resume_"
+   ]
+  },
+  "dashboard_ctl": {
+   "lines": 320,
+   "python_lines": 320,
+   "code_lines": 248,
+   "functions": 18,
+   "complexity": {
+    "sum": 82,
+    "median": 4.0,
+    "max": 14,
+    "over_10": 1,
+    "over_20": 0
+   },
+   "settings": [
+    "HERMES_HOME"
+   ],
+   "launches": [
+    "93 start subprocess.Popen",
+    "154 _is subprocess.run",
+    "171 _serve_pids subprocess.run",
+    "245 remote_start subprocess.Popen"
+   ],
+   "locks": [
+    "212 fcntl.flock"
+   ],
+   "threads": [],
+   "regexes": 0,
+   "imports": [],
+   "files": [
+    ".slack-dashboard-remote.json",
+    ".slack-dashboard.json",
+    "slack-dashboard-remote.out",
+    "slack-dashboard.log"
+   ]
+  },
+  "dashboard_remote": {
+   "lines": 600,
+   "python_lines": 600,
+   "code_lines": 454,
+   "functions": 36,
+   "complexity": {
+    "sum": 191,
+    "median": 3.0,
+    "max": 38,
+    "over_10": 4,
+    "over_20": 2
+   },
+   "settings": [
+    "SLACK_DASHBOARD_REMOTE_ACTIONS",
+    "SLACK_DASHBOARD_REMOTE_HOURS",
+    "SLACK_DASHBOARD_REMOTE_PORT",
+    "SLACK_DASHBOARD_REMOTE_USERS",
+    "SLACK_DASHBOARD_TAILSCALE_BIN"
+   ],
+   "launches": [
+    "291 _ts subprocess.run",
+    "498 run subprocess.Popen",
+    "538 run subprocess.Popen"
+   ],
+   "locks": [
+    "89 threading.Lock"
+   ],
+   "threads": [
+    "486 run"
+   ],
+   "regexes": 6,
+   "imports": [
+    "dashboard"
+   ],
+   "routes": [
+    "/",
+    "/api/activity",
+    "/api/control",
+    "/api/followup",
+    "/api/followups",
+    "/api/live",
+    "/api/mentions",
+    "/api/replies",
+    "/api/reviews",
+    "/api/status",
+    "/api/triage",
+    "/api/waiting",
+    "/apple-touch-icon.png",
+    "/favicon.ico"
+   ],
+   "files": [
+    ".slack-dashboard-remote.json",
+    "slack-dashboard-remote.log"
+   ]
+  },
+  "make_icons": {
+   "lines": 58,
+   "python_lines": 58,
+   "code_lines": 40,
+   "functions": 3,
+   "complexity": {
+    "sum": 11,
+    "median": 3,
+    "max": 7,
+    "over_10": 0,
+    "over_20": 0
+   },
+   "settings": [],
+   "launches": [],
+   "locks": [],
+   "threads": [],
+   "regexes": 0,
+   "imports": [],
+   "files": []
+  }
+ },
+ "tests": {
+  "watch_mentions": {
+   "lines": 1465,
+   "code_lines": 1215,
+   "tests": 119
+  },
+  "review_spawn": {
+   "lines": 1467,
+   "code_lines": 1240,
+   "tests": 107
+  },
+  "dashboard": {
+   "lines": 2181,
+   "code_lines": 1909,
+   "tests": 132
+  },
+  "dashboard_ctl": {
+   "lines": 433,
+   "code_lines": 367,
+   "tests": 20
+  },
+  "dashboard_remote": {
+   "lines": 1097,
+   "code_lines": 932,
+   "tests": 67
+  }
+ },
+ "settings": {
+  "count": 51,
+  "names": [
+   "HERMES_BIN",
+   "HERMES_DOTENV",
+   "HERMES_HOME",
+   "JIRA_EMAIL",
+   "JIRA_TOKEN",
+   "JIRA_URL",
+   "SLACK_ALLOWED_USERS",
+   "SLACK_BOT_TOKEN",
+   "SLACK_DASHBOARD_ASK_CMD",
+   "SLACK_DASHBOARD_FOLLOWUP_CMD",
+   "SLACK_DASHBOARD_REMOTE_ACTIONS",
+   "SLACK_DASHBOARD_REMOTE_HOURS",
+   "SLACK_DASHBOARD_REMOTE_PORT",
+   "SLACK_DASHBOARD_REMOTE_USERS",
+   "SLACK_DASHBOARD_RETENTION_DAYS",
+   "SLACK_DASHBOARD_SESSIONS_CMD",
+   "SLACK_DASHBOARD_TAILSCALE_BIN",
+   "SLACK_DASHBOARD_TRIAGE",
+   "SLACK_HOME_CHANNEL",
+   "SLACK_MENTION_CATCHUP_MINS",
+   "SLACK_MENTION_DMS",
+   "SLACK_MENTION_IGNORE_USERS",
+   "SLACK_MENTION_JEV_LOG",
+   "SLACK_MENTION_JEV_SHADOW",
+   "SLACK_MENTION_LOOKBACK_MINS",
+   "SLACK_MENTION_REACT",
+   "SLACK_MENTION_REACT_DELAY_SECS",
+   "SLACK_MENTION_STATE_FILE",
+   "SLACK_MENTION_USER_ID",
+   "SLACK_REVIEW_AGENT",
+   "SLACK_REVIEW_CMD",
+   "SLACK_REVIEW_DAYS",
+   "SLACK_REVIEW_DIR",
+   "SLACK_REVIEW_EFFORT",
+   "SLACK_REVIEW_GH",
+   "SLACK_REVIEW_GH_LOGIN",
+   "SLACK_REVIEW_GUARD",
+   "SLACK_REVIEW_GUARD_DIR",
+   "SLACK_REVIEW_ID_TIMEOUT",
+   "SLACK_REVIEW_INSTRUCTIONS",
+   "SLACK_REVIEW_JEV",
+   "SLACK_REVIEW_JEV_LOG",
+   "SLACK_REVIEW_JEV_MIN",
+   "SLACK_REVIEW_MAX_SPAWNS",
+   "SLACK_REVIEW_MODEL",
+   "SLACK_REVIEW_STATE",
+   "SLACK_REVIEW_TICKET_RE",
+   "SLACK_REVIEW_WORKDIR",
+   "SLACK_USER_REACT_TOKEN",
+   "SLACK_USER_READ_TOKEN",
+   "TYPESAFE_API_KEY"
+  ],
+  "not_in_skill_md": []
+ },
+ "docs_lines": {
+  "SKILL.md": 1088,
+  "README.md": 173,
+  "DESIGN.md": 492,
+  "CHANGELOG.md": 476
+ },
+ "most_complex": [
+  {
+   "module": "review_spawn",
+   "function": "process",
+   "line": 774,
+   "lines": 160,
+   "complexity": 47
+  },
+  {
+   "module": "dashboard_remote",
+   "function": "Gate._handle",
+   "line": 156,
+   "lines": 65,
+   "complexity": 38
+  },
+  {
+   "module": "review_spawn",
+   "function": "followup",
+   "line": 1023,
+   "lines": 46,
+   "complexity": 38
+  },
+  {
+   "module": "dashboard",
+   "function": "_gather",
+   "line": 873,
+   "lines": 50,
+   "complexity": 36
+  },
+  {
+   "module": "watch_mentions",
+   "function": "run",
+   "line": 676,
+   "lines": 58,
+   "complexity": 33
+  },
+  {
+   "module": "dashboard",
+   "function": "set_triage",
+   "line": 674,
+   "lines": 80,
+   "complexity": 30
+  },
+  {
+   "module": "dashboard",
+   "function": "_target",
+   "line": 630,
+   "lines": 37,
+   "complexity": 30
+  },
+  {
+   "module": "dashboard_remote",
+   "function": "run",
+   "line": 480,
+   "lines": 97,
+   "complexity": 27
+  },
+  {
+   "module": "dashboard",
+   "function": "_runs",
+   "line": 392,
+   "lines": 44,
+   "complexity": 23
+  },
+  {
+   "module": "dashboard",
+   "function": "followups",
+   "line": 1182,
+   "lines": 36,
+   "complexity": 23
+  },
+  {
+   "module": "watch_mentions",
+   "function": "direct_messages",
+   "line": 236,
+   "lines": 34,
+   "complexity": 22
+  },
+  {
+   "module": "review_spawn",
+   "function": "process.resume_run",
+   "line": 852,
+   "lines": 25,
+   "complexity": 21
+  },
+  {
+   "module": "dashboard",
+   "function": "Handler._handle",
+   "line": 1529,
+   "lines": 55,
+   "complexity": 20
+  },
+  {
+   "module": "dashboard_remote",
+   "function": "preflight",
+   "line": 295,
+   "lines": 40,
+   "complexity": 20
+  },
+  {
+   "module": "dashboard",
+   "function": "set_triage.go",
+   "line": 702,
+   "lines": 50,
+   "complexity": 17
+  }
+ ],
+ "longest": [
+  {
+   "module": "review_spawn",
+   "function": "process",
+   "line": 774,
+   "lines": 160,
+   "complexity": 47
+  },
+  {
+   "module": "dashboard_remote",
+   "function": "run",
+   "line": 480,
+   "lines": 97,
+   "complexity": 27
+  },
+  {
+   "module": "dashboard",
+   "function": "set_triage",
+   "line": 674,
+   "lines": 80,
+   "complexity": 30
+  },
+  {
+   "module": "dashboard_remote",
+   "function": "Gate._handle",
+   "line": 156,
+   "lines": 65,
+   "complexity": 38
+  },
+  {
+   "module": "watch_mentions",
+   "function": "run",
+   "line": 676,
+   "lines": 58,
+   "complexity": 33
+  },
+  {
+   "module": "dashboard",
+   "function": "Handler._handle",
+   "line": 1529,
+   "lines": 55,
+   "complexity": 20
+  },
+  {
+   "module": "dashboard",
+   "function": "_gather",
+   "line": 873,
+   "lines": 50,
+   "complexity": 36
+  },
+  {
+   "module": "dashboard",
+   "function": "set_triage.go",
+   "line": 702,
+   "lines": 50,
+   "complexity": 17
+  },
+  {
+   "module": "review_spawn",
+   "function": "jev_p",
+   "line": 243,
+   "lines": 48,
+   "complexity": 17
+  },
+  {
+   "module": "review_spawn",
+   "function": "followup",
+   "line": 1023,
+   "lines": 46,
+   "complexity": 38
+  }
+ ]
+}

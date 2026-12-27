@@ -1,0 +1,3 @@
+one after the other:           ['session-a', 'session-b']
+follow-up during a follow-up:  ['session-a']
+follow-up during a cron tick:  ['session-a']
