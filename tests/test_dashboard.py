@@ -16,6 +16,7 @@ import shutil
 import socket
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -471,6 +472,46 @@ def burst(test, srv):
     finally:
         for s in held:
             s.close()
+
+
+def png_size(data):
+    """(width, height, colour type) of a PNG; type 2 has no alpha channel."""
+    assert data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR", data[:16]
+    return (*struct.unpack(">II", data[16:24]), data[25])
+
+
+class IconTest(HttpBase):
+    def get(self, path, **headers):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(c.close)
+        c.request("GET", path, headers={k.replace("_", "-"): v for k, v in headers.items()})
+        r = c.getresponse()
+        return r.status, r.headers, r.read()
+
+    def test_icons(self):
+        for path, size in (("/apple-touch-icon.png", (180, 180, 2)), ("/favicon.ico", (32, 32, 6))):
+            for site in ({}, {"Sec_Fetch_Site": "cross-site"}):  # a browser's own icon fetch may say so
+                status, heads, body = self.get(path, **site)
+                self.assertEqual((status, heads["Content-Type"], heads["X-Content-Type-Options"]),
+                                 (200, "image/png", "nosniff"), path)
+                self.assertEqual(png_size(body), size)
+                self.assertEqual(int(heads["Content-Length"]), len(body))
+                self.assertLess(len(body), 8192)
+            self.assertEqual(self.get(path, Host="evil.example")[0], 403)
+            self.assertEqual(self.post({}, path=path)[0], 404)
+        for path in ("/favicon.png", "/favicon.svg", "/dashboard.py", "/apple-touch-icon.png/",
+                     "/../scripts/favicon.png"):
+            self.assertEqual(self.get(path)[0], 404, path)
+
+    def test_page_links_the_icons_and_csp_allows_only_our_own(self):
+        _, heads, page = self.get("/")
+        head = page.decode().partition("</head>")[0]
+        self.assertIn('<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">', head)
+        self.assertIn('<link rel="icon" type="image/png" sizes="32x32" href="/favicon.ico">', head)
+        self.assertEqual(heads["Content-Security-Policy"],
+                         "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
+                         f"connect-src 'self'; script-src 'nonce-{self.srv.nonce}'; base-uri 'none'; "
+                         "form-action 'none'; frame-ancestors 'none'")
 
 
 class HttpTest(HttpBase):

@@ -42,8 +42,9 @@ sys.path.insert(0, HERE)
 from dashboard import cfg, home  # noqa: E402  same settings lookup as the dashboard
 
 APP_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-GET = frozenset({"/", "/api/status", "/api/replies", "/api/mentions", "/api/activity",
-                 "/api/reviews", "/api/followups"})
+ICONS = frozenset({"/apple-touch-icon.png", "/favicon.ico"})
+GET = ICONS | {"/", "/api/status", "/api/replies", "/api/mentions", "/api/activity",
+               "/api/reviews", "/api/followups"}
 POST = frozenset({"/api/triage", "/api/live", "/api/waiting"})
 ACTIONS = frozenset({"/api/followup", "/api/control"})  # start agents, pause cron: off by default
 BODY_MAX = 64 * 1024
@@ -173,9 +174,11 @@ class Gate(BaseHTTPRequestHandler):
         path, _, query = target.partition("?")
         if path not in GET and path not in POST and path not in ACTIONS:
             return self._refuse(404, "not-found", "not found")
-        # a page of another site may link to our page, not call the api; only browsers send this
-        if path != "/" and any(v not in ("same-origin", "none")
-                               for v in h.get_all("Sec-Fetch-Site") or ()):
+        # a page of another site may link to our page, not call the api; only browsers send this.
+        # Icons are exempt: Safari fetches them itself, outside the page, for bookmarks and the home
+        # screen, so the value is not ours to rely on. They are fixed files: no data, no process.
+        if path != "/" and path not in ICONS and any(v not in ("same-origin", "none")
+                                                     for v in h.get_all("Sec-Fetch-Site") or ()):
             return self._refuse(403, "cross-site", "forbidden")
         if any(not "!" <= c <= "~" for c in query):
             return self._refuse(400, "framing", "bad request")

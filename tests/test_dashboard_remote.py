@@ -200,7 +200,7 @@ class CrossSiteTest(GateBase):
     def test_other_sites_cannot_call_the_api(self):
         for site in ("cross-site", "same-site", "", ["same-origin", "cross-site"]):
             for method, path in ROUTES:
-                if path == "/":
+                if not path.startswith("/api/"):  # the page and its icons
                     continue
                 with self.subTest(site=site, path=path):
                     status, _, body = self.rq(method, path, {"key": td.P1, "done": True}
@@ -221,6 +221,34 @@ class CrossSiteTest(GateBase):
                 self.assertEqual(self.rq("GET", "/api/status", extra=extra)[0], 200)
                 self.assertEqual(self.rq("POST", "/api/triage", {"key": td.P1, "done": True},
                                          extra=extra)[0], 200)
+
+
+class IconTest(GateBase):
+    ICONS = {"/apple-touch-icon.png": ("apple-touch-icon.png", (180, 180, 2)),
+             "/favicon.ico": ("favicon.png", (32, 32, 6))}
+
+    def test_icons_come_through_unchanged(self):
+        for path, (name, size) in self.ICONS.items():
+            for site in (None, "none", "same-origin", "same-site", "cross-site"):
+                with self.subTest(path=path, site=site):
+                    status, heads, body = self.rq("GET", path, extra=[("Sec-Fetch-Site", site)])
+                    got = dict(heads)
+                    self.assertEqual((status, got["Content-Type"], got["X-Content-Type-Options"]),
+                                     (200, "image/png", "nosniff"))
+                    self.assertEqual(body, (SCRIPT.parent / name).read_bytes())
+                    self.assertEqual(td.png_size(body), size)
+
+    def test_icons_need_the_owner(self):
+        for path in self.ICONS:
+            for kw in ({"login": None}, {"login": "eve@example.com"}, {"login": [LOGIN, LOGIN]},
+                       {"host": "evil.example"}, {"extra": [("Tailscale-Funnel-Request", "?1")]}):
+                with self.subTest(path=path, **kw):
+                    status, _, body = self.rq("GET", path, **kw)
+                    self.assertEqual((status, json.loads(body)), (403, {"error": "forbidden"}))
+            self.assertEqual(self.rq("POST", path, {})[0], 405)
+        for path in ("/apple-touch-icon-precomposed.png", "/favicon.png", "/apple-touch-icon.png/"):
+            self.assertEqual(self.rq("GET", path)[0], 404, path)
+        self.assertEqual(self.seen, [])
 
 
 class ServerTest(GateBase):
@@ -306,7 +334,7 @@ class RoutingTest(GateBase):
         for path in ("//api/status", "/api/%73tatus", "/api/../api/status", "/api/../", "/api/./status",
                      "/./", "/api/status/", "/API/STATUS", "/api/status;x", "/api/status%00",
                      "/api/status%3Fx", f"http://{NAME}/api/status", "/api/followups/../control",
-                     "/%2e%2e/api/status", "/api", "/favicon.ico", "/api/triage/", "*"):
+                     "/%2e%2e/api/status", "/api", "/favicon.svg", "/api/triage/", "*"):
             with self.subTest(path=path):
                 self.assertEqual(self.rq("GET", path)[0], 404)
                 self.assertEqual(self.rq("POST", path, {"key": td.P1, "done": True})[0], 404)

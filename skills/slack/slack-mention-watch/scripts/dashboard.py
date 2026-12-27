@@ -49,6 +49,8 @@ HERE = Path(__file__).resolve().parent
 WATCH_SCRIPTS = {"slack_mention_digest_cron.py", "slack_mention_watch_cron.py"}
 ACTIONS = ("pause", "resume", "pause_until", "cancel_resume")
 HOSTS = ("127.0.0.1", "localhost")
+ICONS = {"/apple-touch-icon.png": "apple-touch-icon.png",  # route -> file here, drawn by make_icons.py
+         "/favicon.ico": "favicon.png"}  # browsers ask for this name on their own; a PNG is fine
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # ids end up in a file name and a bash script
 HEAD = re.compile(r"### Mention \d+ -- (.*) -- from (.*) at (\w{3} \d{4}-\d\d-\d\d \d\d:\d\d)$")
 AWAY = re.compile(r"AWAY: (.+?) -> (.+?) \((.+?)\)$")  # line 2 of a catch-up digest
@@ -1504,7 +1506,8 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, code, body, ctype="application/json", extra=()):
-        data = body.encode() if isinstance(body, str) else json.dumps(body).encode()
+        data = (body if isinstance(body, bytes) else
+                body.encode() if isinstance(body, str) else json.dumps(body).encode())
         self.send_response(code)
         for k, v in (("Content-Type", ctype), ("Content-Length", str(len(data))),
                      ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"), *extra):
@@ -1539,8 +1542,8 @@ class Handler(BaseHTTPRequestHandler):
             if post:
                 return self._post(url.path, q, ids)
             if url.path == "/":
-                csp = ("default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; "
-                       f"script-src 'nonce-{self.server.nonce}'; base-uri 'none'; "
+                csp = ("default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
+                       f"connect-src 'self'; script-src 'nonce-{self.server.nonce}'; base-uri 'none'; "
                        "form-action 'none'; frame-ancestors 'none'")
                 page = PAGE.replace("__CSRF__", self.server.token).replace(
                     "__NONCE__", self.server.nonce)
@@ -1552,6 +1555,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, page, "text/html; charset=utf-8",
                                   (("Content-Security-Policy", csp),
                                    ("Referrer-Policy", "no-referrer")))
+            if url.path in ICONS:
+                return self._send(200, (HERE / ICONS[url.path]).read_bytes(), "image/png")
             if url.path == "/api/status":
                 return self._send(200, status(ids))
             if url.path == "/api/replies":
@@ -1689,6 +1694,8 @@ PAGE = r"""<!doctype html>
 <meta name="csrf" content="__CSRF__">
 <meta name="color-scheme" content="light dark">
 <title>Slack mention watch</title>
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon.ico">
 <style>
 /* Indigo dusk: cool matte grounds, inked in colour. The grounds stay cool grey / slate graphite; colour encodes meaning
    (state, source, sender) through small tinted chips, pills and avatars, never through large fills.
