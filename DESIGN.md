@@ -308,6 +308,7 @@ Achromatic long-form page set like a journal article, all in Source Serif 4:
 - **Contents:** a small-caps "Contents" label over a two-column list of plain serif links. No rules or hairlines.
 - **Sections:** serif h2 and h3 separated by space, never by rules. Markdown `---` lines are not drawn.
 - **Tables:** booktabs (1.5px ink top and bottom, 1px under the header, no row lines), serif 600 headers, lining tabular figures, and `---:` columns right-aligned.
+- **Figures:** a Markdown image alone on a line, from `assets/` next to the report. Drawings are black on white with no family colour: the page multiplies white into the paper and inverts the drawing in the dark theme. A figure keeps its natural size and scrolls in its own box on a narrow screen, so its text is never smaller than drawn. The "Figure n." paragraph below becomes the caption.
 - **Citations:** `[n]` or `[n, m]` in the Markdown becomes a superscript bracketed link (at least 11px) to `#ref-n`. Hovering or focusing a marker shows the reference title in an ink-on-ground preview, which a small script keeps inside the viewport.
 - **References:** a `## References` or `## Sources` section becomes a numbered `[n]` list. Each entry links back to its citations ("back to text", or numbered links when a source is cited more than once), and a targeted entry or citation gets the tint.
 - **Also:** tint code blocks, an italic blockquote on a 1px ink rule, and an Older / All reports / Newer pager in serif under a 1px hairline.

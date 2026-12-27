@@ -20,6 +20,7 @@ Out:  docs/index.html, docs/reports.html, docs/daily-news.html and
 import html
 import json
 import re
+import shutil
 import string
 import sys
 from pathlib import Path
@@ -1035,13 +1036,31 @@ def collect_references(lines: list) -> dict:
     return refs
 
 
-def md_to_html(text: str) -> str:
+IMAGE = re.compile(r"^!\[([^\]]+)\]\((.*)\)\s*$")
+FIG_CAPTION = re.compile(r"^(Figure \d+)\.\s")
+IMAGE_TYPES = {".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp"}
+# a line that starts a new block, so it ends the paragraph or caption above it
+BLOCK_START = re.compile(r"^(#|\||\s*[-*]\s|\s*\d+\.\s|>|```|!\[|\s*---|\*\*[^*\n]+\.\*\*\s)")
+
+
+def report_image(src: str, folder: Path) -> Path:
+    """The file a report image names: under assets/ in the report's own folder. Anything else (a
+    URL, a way out of the folder, a missing file) is a ValueError and stops the build."""
+    path = (folder / src).resolve()
+    if (not re.fullmatch(r"assets/[A-Za-z0-9._/-]+", src) or path.suffix not in IMAGE_TYPES
+            or not path.is_relative_to(folder.resolve() / "assets") or not path.is_file()):
+        raise ValueError(f"image {src!r} is not an image file under assets/ next to the report")
+    return path
+
+
+def md_to_html(text: str, folder: Path = None) -> str:
     """Minimal zero-dependency markdown -> HTML for report files.
 
     Handles the constructs the writing-reports template produces: headings
     (with stable anchor ids), bold/italic/inline code, fenced code blocks,
     GFM tables (wrapped so they scroll instead of overflowing), ordered and
-    unordered lists, blockquotes, hr, and links. Escapes everything else.
+    unordered lists, blockquotes, hr, links and, with the report's `folder`, block
+    images (a following "Figure n." paragraph is the caption). Escapes everything else.
     Reports with several sections also get a table of contents, inserted
     after the lead-in and before the first H2.
     """
@@ -1182,6 +1201,27 @@ def md_to_html(text: str) -> str:
                 items = [re.sub(r"^\*\*([^*]+?):?\*\*:?", r"**\1**", x) for x in items]
             out.append("<ul>" + "".join(f"<li>{inline(x)}</li>" for x in items) + "</ul>")
             continue
+        if folder and ln.startswith("!["):
+            img = IMAGE.match(ln)
+            if not img:
+                raise ValueError(f"an image needs alt text and a line of its own: {ln[:80]!r}")
+            report_image(img[2], folder)
+            j = i + 1
+            while j < len(lines) and not lines[j].strip():
+                j += 1
+            cap, figcaption = FIG_CAPTION.match(lines[j]) if j < len(lines) else None, ""
+            i += 1
+            if cap:
+                para, i = [], j
+                while i < len(lines) and lines[i].strip() and not BLOCK_START.match(lines[i]):
+                    para.append(lines[i].strip())
+                    i += 1
+                figcaption = f"<figcaption>{inline(' '.join(para))}</figcaption>"
+            # the box scrolls on its own, so it takes keyboard focus like any scroll region
+            out.append('<figure><div class="fig-scroll" tabindex="0" role="group" '
+                       f'aria-label="{cap[1] if cap else "Figure"}"><img src="{img[2]}" '
+                       f'alt="{html.escape(img[1])}"></div>{figcaption}</figure>')
+            continue
         if ln.startswith(">"):
             quote = []
             while i < len(lines) and lines[i].startswith(">"):
@@ -1190,7 +1230,7 @@ def md_to_html(text: str) -> str:
             continue
         if ln.strip():
             para = [ln]
-            while i + 1 < len(lines) and lines[i + 1].strip() and not re.match(r"^(#|\||\s*[-*]\s|\s*\d+\.\s|>|```|\s*---|\*\*[^*\n]+\.\*\*\s)", lines[i + 1]):
+            while i + 1 < len(lines) and lines[i + 1].strip() and not BLOCK_START.match(lines[i + 1]):
                 i += 1; para.append(lines[i])
             out.append(f"<p>{inline(' '.join(p.strip() for p in para))}</p>")
         i += 1
@@ -1217,8 +1257,8 @@ def md_to_html(text: str) -> str:
 def prune_report_pages(reports: list) -> None:
     """Delete generated report pages whose markdown source is gone.
 
-    Only *.html under docs/reports/ is touched; assets and anything outside
-    that generated tree are left alone.
+    Under docs/reports/ only *.html and each month's assets/ (copied again on
+    every run) are touched; anything outside that generated tree is left alone.
     """
     base = REPO / "docs" / "reports"
     if not base.is_dir():
@@ -1228,6 +1268,8 @@ def prune_report_pages(reports: list) -> None:
     for p in sorted(base.rglob("*.html")):
         if p not in keep:
             p.unlink()
+    for d in base.glob("*/assets"):
+        shutil.rmtree(d)
     for d in sorted(base.rglob("*"), reverse=True):
         if d.is_dir() and not any(d.iterdir()):
             d.rmdir()
@@ -1275,6 +1317,14 @@ READER_CSS = """    .reader { padding: 48px max(var(--pad), 8vw) 0; }
     article th:last-child, article td:last-child { padding-right: 0; }
     article tbody tr:first-child td { padding-top: 10px; }
     article tbody tr:last-child td { padding-bottom: 10px; }
+    article figure { margin: 32px 0; }
+    .fig-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    /* natural size: text in a figure never shrinks with the column, the box scrolls instead */
+    .fig-scroll img { display: block; max-width: none; height: auto; }
+    /* diagrams are drawn black on white: white takes the page's ground, dark inverts first */
+    .fig-scroll img[src$=".svg"] { mix-blend-mode: multiply; }
+    :root[data-theme="dark"] .fig-scroll img[src$=".svg"] { filter: invert(1); mix-blend-mode: screen; }
+    article figcaption { margin-top: 12px; font-size: 16px; line-height: 26px; }
     article blockquote { margin: 24px 0; padding: 0 0 0 24px; border-left: 1px solid var(--ink);
                          font-style: italic; }
     article hr { display: none; }
@@ -1367,13 +1417,20 @@ def write_report_pages(reports: list, edition: str) -> None:
         newer_html = (f'<a class="pager-next" href="{root}{report_href(newer)}" rel="next">'
                       f'<span class="sc">Newer</span><span>{inline_md(newer["title"])}</span></a>'
                       ) if newer else "<span></span>"
+        try:
+            article = md_to_html(src.read_text(), src.parent)
+        except ValueError as e:
+            raise SystemExit(f"error: {r['rel_path']}: {e}") from None
+        for img in re.findall(r'<img src="([^"]+)"', article):
+            (dst.parent / img).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src.parent / img, dst.parent / img)
         source = (f'Filed by the writing-reports skill · <a href="{GH}/blob/main/{r["rel_path"]}" '
                   f'target="_blank" rel="noopener">Markdown source</a>')
         body = f"""{masthead(root, "Reports", compact=True)}
 
 <main id="main" class="reader">
   <article>
-{md_to_html(src.read_text())}
+{article}
   </article>
   <nav class="pager" aria-label="More reports">
     {older_html}

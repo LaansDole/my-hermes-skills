@@ -14,6 +14,8 @@ responsible for:
   - the SemIf guide renders with its overview, CLI name, TOC, and source link
   - every table-of-contents href resolves to exactly one heading id
   - every table is wrapped in .table-scroll
+  - every block image in a report is one figure whose file sits next to the page,
+    identical to its source, with alt text
   - the skills chart has one cell per SKILL.md, unique symbols, and every
     cell resolves to exactly one handbook entry
   - every chart family is one block holding only its own cells, each marked
@@ -76,7 +78,7 @@ def main() -> int:
     generate()
     first = snapshot()
 
-    sources = sorted((REPO / "reports").rglob("*.md"))
+    sources = sorted((REPO / "reports").glob("*/*.md"))
     index = (DOCS / "index.html").read_text()
     reports_page = (DOCS / "reports.html").read_text()
     compat_page = (DOCS / "daily-news.html").read_text()
@@ -127,7 +129,7 @@ def main() -> int:
     check(f"{len(pages)} generated report pages == {len(sources)} sources",
           len(pages) == len(sources))
 
-    back_ok = toc_ok = table_ok = theme_ok = css_ok = font_ok = True
+    back_ok = toc_ok = table_ok = theme_ok = css_ok = font_ok = img_ok = True
     for p in pages:
         t = p.read_text()
         back_ok &= 'href="../../reports.html"' in t
@@ -135,6 +137,12 @@ def main() -> int:
         theme_ok &= 'id="theme-toggle"' in t and 'localStorage.getItem("theme")' in t
         css_ok &= css_balanced(t)
         font_ok &= fonts_resolve(p, t)
+        md = REPO / p.relative_to(DOCS).with_suffix(".md")
+        text = re.sub(r"```.*?```", "", md.read_text(), flags=re.S)
+        srcs = re.findall(r'<div class="fig-scroll"[^>]*><img src="(assets/[^"]+)" alt="[^"]+">', t)
+        img_ok &= (srcs == re.findall(r"^!\[[^\]]+\]\(([^)]+)\)", text, re.M)
+                   and t.count("<img") == len(srcs)
+                   and all((p.parent / s).read_bytes() == (md.parent / s).read_bytes() for s in srcs))
         for target in re.findall(r'<a href="#([^"]+)"', t):
             hits = t.count('id="%s"' % target)
             if hits != 1:
@@ -142,6 +150,7 @@ def main() -> int:
                 toc_ok = False
     check("every report page links back to ../../reports.html", back_ok)
     check("every table wrapped in .table-scroll", table_ok)
+    check("every report image is a local figure, copied as is, with alt text", img_ok)
     check("every TOC href resolves to exactly one heading id", toc_ok)
     check("report page CSS braces balanced", css_ok)
     check("report page @font-face files exist", font_ok)

@@ -345,6 +345,93 @@ class HelperTests(unittest.TestCase):
         self.assertNotEqual(syms["demo-runbook"], "Dr")
 
 
+class ImageTests(unittest.TestCase):
+    """Block images: `![alt](assets/...)` on its own line, from the report's own folder only."""
+
+    REPORT = ("# T\n\n## Body\n\nBefore.\n\n![A \"quoted\" <b>alt</b>](assets/fig/one.svg)\n\n"
+              "Figure 1. Parts of the `system` [1].\n\nAfter.\n\n## References\n\n[1] A: <https://a.example>\n")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.month = self.root / "reports" / "2026-12"
+        (self.month / "assets" / "fig").mkdir(parents=True)
+        (self.month / "assets" / "fig" / "one.svg").write_text("<svg><script>x</script></svg>")
+
+    def build(self, text=None):
+        build_fixture_repo(self.root, {"reports/2026-12/2026-12-01-fig.md": text or self.REPORT})
+
+    def test_block_image_is_a_captioned_figure_and_its_file_is_copied(self):
+        self.build()
+        generate(self.root)
+        out = self.root / "docs" / "reports" / "2026-12"
+        page = (out / "2026-12-01-fig.html").read_text()
+        self.assertIn('<figure><div class="fig-scroll" tabindex="0" role="group" '
+                      'aria-label="Figure 1"><img src="assets/fig/one.svg" '
+                      'alt="A &quot;quoted&quot; &lt;b&gt;alt&lt;/b&gt;"></div>'
+                      "<figcaption>Figure 1. Parts of the <code>system</code>", page)
+        self.assertEqual(page.count("Figure 1. Parts"), 1)  # the caption is not also a paragraph
+        self.assertIn("<p>After.</p>", page)
+        self.assertIn('href="#ref-1"', page.split("<figcaption>")[1].split("</figcaption>")[0])
+        self.assertNotIn("<script>x</script>", page)  # never inlined
+        self.assertEqual((out / "assets/fig/one.svg").read_bytes(),
+                         (self.month / "assets/fig/one.svg").read_bytes())
+
+    def test_image_without_a_caption_and_image_syntax_in_a_fence(self):
+        self.build("# T\n\n![Plain](assets/fig/one.svg)\nNext line.\n\n"
+                   "```\n![x](https://evil.example/x.png)\n```\n")
+        generate(self.root)
+        page = (self.root / "docs/reports/2026-12/2026-12-01-fig.html").read_text()
+        self.assertNotIn("<figcaption>", page)
+        self.assertIn('aria-label="Figure"', page)
+        self.assertIn("<p>Next line.</p>", page)
+        self.assertIn("<pre><code>![x](https://evil.example/x.png)", page)
+        self.assertEqual(page.count("<img"), 1)
+
+    def test_a_heading_right_after_a_caption_is_still_a_heading(self):
+        out = gd.md_to_html("# T\n\n![x](assets/fig/one.svg)\n\nFigure 1. A\nlong one.\n## Next\n\n"
+                            "## Last\n", self.month)
+        self.assertIn("<figcaption>Figure 1. A long one.</figcaption>", out)
+        self.assertIn('<h2 id="next">Next</h2>', out)
+        self.assertIn('<h2 id="last">Last</h2>', out)
+
+    def test_unsafe_or_missing_images_stop_the_build(self):
+        (self.root / "secret.svg").write_text("<svg/>")
+        (self.root / "reports" / "2026-11" / "assets").mkdir(parents=True)
+        (self.root / "reports" / "2026-11" / "assets" / "other.svg").write_text("<svg/>")
+        (self.month / "assets" / "note.html").write_text("no")
+        (self.month / "assets" / "link.svg").symlink_to(self.root / "secret.svg")
+        for src in ("https://evil.example/x.svg", "//evil.example/x.svg", "javascript:alert(1)",
+                    "data:image/svg+xml,x", "/etc/hosts.svg", "../../secret.svg",
+                    "assets/../../../secret.svg", "../2026-11/assets/other.svg",
+                    "assets/%2e%2e/%2e%2e/secret.svg", "assets/link.svg", "assets/note.html",
+                    "assets/missing.svg", "assets/fig", 'assets/fig/one.svg"onload="x'):
+            with self.subTest(src=src), self.assertRaises(ValueError):
+                gd.md_to_html(f"# T\n\n![x]({src})\n", self.month)
+        for line in ("![](assets/fig/one.svg)", "![x](assets/fig/one.svg) and more text"):
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, "alt text"):
+                gd.md_to_html(f"# T\n\n{line}\n", self.month)
+        outside = self.root / "reports" / "2026-10"
+        outside.mkdir()
+        (outside / "assets").symlink_to(self.root)  # the folder itself leads out
+        with self.assertRaises(ValueError):
+            gd.md_to_html("# T\n\n![x](assets/secret.svg)\n", outside)
+        self.build("# T\n\n![x](../../secret.svg)\n")
+        with self.assertRaisesRegex(AssertionError, "2026-12-01-fig.md"):
+            generate(self.root)
+
+    def test_assets_of_a_removed_image_are_pruned(self):
+        self.build()
+        generate(self.root)
+        copied = self.root / "docs/reports/2026-12/assets"
+        self.assertTrue((copied / "fig/one.svg").is_file())
+        self.build("# T\n\nNo image.\n")
+        generate(self.root)
+        self.assertFalse(copied.exists())
+        self.assertTrue((self.month / "assets/fig/one.svg").is_file())  # the source stays
+
+
 class FixtureRepoTests(unittest.TestCase):
     """Filesystem behaviour, exercised against a throwaway repo copy."""
 
