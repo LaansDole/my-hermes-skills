@@ -183,7 +183,7 @@
   <div class="page-head">
     <h1>Changelog</h1>
     <p class="lede">
-      44 entries across 19 skills, newest first, from each skill's <code>CHANGELOG.md</code>.
+      45 entries across 19 skills, newest first, from each skill's <code>CHANGELOG.md</code>.
       Every push that bumps a version is also published as a
       <a href="https://github.com/LaansDole/my-hermes-skills/releases" target="_blank" rel="noopener">GitHub release</a>.
     </p>
@@ -193,6 +193,11 @@
     <section class="month" aria-labelledby="m-december-2026">
       <h2 id="m-december-2026">December 2026</h2>
       <ol class="rows">
+        <li class="cl-row" id="slack-mention-watch-2.20.1">
+          <time class="r-date sc" datetime="2026-12-27">27 Dec</time>
+          <p class="cl-skill"><a href="index.html#entry-slack-mention-watch">slack-mention-watch</a><span class="sc">v2.20.1</span></p>
+          <div class="cl-changes"><p class="cl-kind">Fixed</p><ul><li><code>remote start</code> said "remote access on" when another program on the Mac, for example a local web server, already used the HTTPS port. Requests could then reach that program and fail. It now refuses, starts nothing, shows how to find the program and names a free port to use. A program that listens only on 127.0.0.1 is not in the way.</li><li>The port suggested when Tailscale already serves something, or when Funnel is on, is now one that is free: 8443, then 10443. Before, it was always 8443.</li></ul><p class="cl-kind">Changed</p><ul><li>SKILL.md says what remote access was tried on: Tailscale 1.106.7 on macOS and an iPhone, 2026-12-27, port 10443.</li></ul></div>
+        </li>
         <li class="cl-row" id="demo-runbook-0.2.0">
           <time class="r-date sc" datetime="2026-12-26">26 Dec</time>
           <p class="cl-skill"><a href="index.html#entry-demo-runbook">demo-runbook</a><span class="sc">v0.2.0</span></p>

@@ -2,6 +2,20 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:` in SKILL.md and add a matching section; the release workflow publishes it.
 
+## [2.20.1] - 2026-12-27
+
+### Fixed
+- `remote start` said "remote access on" when another program on the Mac, for example a local web
+  server, already used the HTTPS port. Requests could then reach that program and fail. It now
+  refuses, starts nothing, shows how to find the program and names a free port to use. A program
+  that listens only on 127.0.0.1 is not in the way.
+- The port suggested when Tailscale already serves something, or when Funnel is on, is now one
+  that is free: 8443, then 10443. Before, it was always 8443.
+
+### Changed
+- SKILL.md says what remote access was tried on: Tailscale 1.106.7 on macOS and an iPhone,
+  2026-12-27, port 10443.
+
 ## [2.20.0] - 2026-12-26
 
 ### Added

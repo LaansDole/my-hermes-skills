@@ -1,7 +1,7 @@
 ---
 name: slack-mention-watch
 description: Use when the user asks about Slack pings, mentions or what they missed, wants @mention alerts or a triaged digest while away, or asks to start/stop/open the mention dashboard (local UI server, or on a phone over Tailscale); can opt-in auto-react (:eyes: to questions, :raised_hands: to thanks) and opt-in start a background read-only review agent for PRs it is asked to review.
-version: 2.20.0
+version: 2.20.1
 author: LaansDole
 license: MIT
 metadata:
@@ -842,7 +842,8 @@ Env: `HERMES_HOME` (default `~/.hermes`), `HERMES_BIN` (default `hermes` on PATH
 `dashboard_ctl.py remote start` shares the dashboard with your own phone over
 [Tailscale Serve](https://tailscale.com/kb/1312/serve). The page gets an
 `https://<mac>.<tailnet>.ts.net` address that works only on devices signed in to your tailnet.
-There is no public URL, and Funnel is never used.
+There is no public URL, and Funnel is never used. Tried with Tailscale 1.106.7 on macOS and an
+iPhone (2026-12-27, port 10443).
 
 ```
 phone (Tailscale app) -> WireGuard -> tailscale serve on the Mac (HTTPS)
@@ -920,8 +921,8 @@ with "Try again"; what was already loaded stays readable.
 - Funnel: the gate does not start when Funnel is on for its port. It checks again every 60 s and
   stops if Funnel appears, or if 3 checks in a row fail or no longer show its own share.
 - It never runs `tailscale serve reset` or `tailscale funnel`, and leaves serve config it did
-  not create alone. If the HTTPS port is already used it refuses and names
-  `SLACK_DASHBOARD_REMOTE_PORT`.
+  not create alone. If Tailscale or another program already uses the HTTPS port it refuses and
+  names `SLACK_DASHBOARD_REMOTE_PORT`.
 - `tailscale serve` runs in the foreground as a child of the gate, and the gate ends it when it
   stops. A gate that is killed hard (SIGKILL) cannot do that. The address then stays and leads to
   a closed port on the Mac, which another program could open, so run `remote stop`.
@@ -941,7 +942,8 @@ with "Try again"; what was already loaded stays readable.
 | `ERROR: Tailscale is stopped` / `signed out` | Tailscale is off on the Mac | Open the Tailscale app, connect or sign in, run `remote start` again. |
 | `ERROR: HTTPS certificates are off` / `no Tailscale DNS name` | MagicDNS or HTTPS Certificates is off for the tailnet | Turn both on in the admin console, DNS page. |
 | `ERROR: This Mac is a tagged Tailscale device` | Tagged devices send no user login, so the gate could not tell who asks | Remove the tags from the Mac in the admin console. |
-| `ERROR: Tailscale already serves something on HTTPS port 443` | Another `tailscale serve` uses the port; it is left as it is | Set `SLACK_DASHBOARD_REMOTE_PORT=8443`; the URL then ends in `:8443`. |
+| `ERROR: Tailscale already serves something on HTTPS port 443` | Another `tailscale serve` uses the port; it is left as it is | Set `SLACK_DASHBOARD_REMOTE_PORT` to the free port the message names; the URL then ends in that port. |
+| `ERROR: Another program on this Mac already uses port 443` | A program such as a local web server listens on the port, so requests could reach it and not the dashboard | See which one with `lsof -nP -iTCP:443 -sTCP:LISTEN` (with `sudo` if it shows nothing). Set `SLACK_DASHBOARD_REMOTE_PORT` to the free port the message names, or stop that program. |
 | `ERROR: Tailscale Funnel (public internet) is on` | Funnel is on for the port | Turn Funnel off yourself, or use another `SLACK_DASHBOARD_REMOTE_PORT`. |
 | Phone: the page does not load, or "Cannot reach the Mac" | The Mac sleeps, or Tailscale is off on the phone | Wake the Mac; switch Tailscale on in the phone app; tap "Try again". |
 | Phone: the address is not found although Tailscale is installed | Another VPN is active on the phone. A phone runs one VPN at a time, so the other one switched Tailscale off | Disconnect the other VPN and switch Tailscale on. |
