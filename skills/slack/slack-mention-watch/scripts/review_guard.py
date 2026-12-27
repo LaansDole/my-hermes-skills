@@ -101,6 +101,9 @@ GIT = {name: (options(text), added) for name, text, added in (
         --no-merged --no-merged= --points-at --points-at= --sort= --format=""", ()),
     ("remote", "-v --verbose --all --push", ()),
 )}
+# The one `-c` allowed: `go build` stamps binaries with a `git log` that starts with it, and fails
+# when that is refused. It only switches off what SAFE switches off anyway.
+GO_SETTING = "log.showsignature=false"
 BRANCH_FILTER = re.compile("--(list|(contains|no-contains|merged|no-merged|points-at)(=.*)?)", re.S)
 
 # Settings that make a read-only git run a command, write or change more than asked. The names with
@@ -176,6 +179,8 @@ def git(real, args, env):
     i = 0
     while args[i:] and args[i].startswith("-"):
         if args[i] == "-C" and args[i + 1:] and not args[i + 1].startswith("-"):
+            i += 1
+        elif args[i] == "-c" and args[i + 1:i + 2] == [GO_SETTING]:
             i += 1
         elif args[i] != "--no-pager":
             raise Refused(f"{args[i]} before the subcommand is not allowed")

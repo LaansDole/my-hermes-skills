@@ -690,7 +690,7 @@ class ShimTest(Env):
                 self.assertEqual(got, args)
                 continue
             # git: the agent's words arrive unchanged and in order, around the guard's own options
-            n = 2 * (args[0] == "-C")
+            n = 2 * (args[0] in ("-C", "-c"))
             top, cmd, rest = args[:n], args[n], args[n + 1:]
             self.assertEqual((got[:n], got[len(got) - len(rest):]), (top, rest), args)
             self.assertIn(cmd, got[n:len(got) - len(rest)], args)
@@ -722,7 +722,9 @@ class ShimTest(Env):
             "rev-parse --abbrev-ref HEAD", "rev-parse --verify --quiet FETCH_HEAD",
             "merge-base a b", "merge-base --is-ancestor a b", "branch", "branch -a", "branch -vv",
             "branch --show-current", "branch --list feat*", "branch -r --contains a1b2",
-            "branch --merged main", "remote", "remote -v", "remote get-url origin", "fetch")
+            "branch --merged main", "remote", "remote -v", "remote get-url origin", "fetch",
+            # `go build` stamps binaries with this one and fails when it cannot
+            "-c log.showsignature=false log -1 --format=%H:%ct")
         r, got = self.run_shim("git", ["--version"])
         self.assertEqual((r.returncode, got), (0, ["--version"]))
 
@@ -737,7 +739,9 @@ class ShimTest(Env):
                 "format-patch", "filter-branch", "maintenance", "send-email", "daemon", "bugreport",
                 "help", "co", "range-diff", "ls-remote", "upload-pack", "credential", "hook")],
             # options before the subcommand
-            "-c core.pager=x log", "-c a=b show HEAD", "-c alias.x=push x", "-ccore.pager=x log",
+            "-c core.pager=x log", "-c log.showsignature=true log", "-c log.showsignature=false push",
+            "-c log.showsignature=false -c core.pager=x log", "-c log.showsignature=false", "-c",
+            "-c a=b show HEAD", "-c alias.x=push x", "-ccore.pager=x log",
             "--config-env=core.pager=X log", "--config-env core.pager=X log", "--exec-path=/x log",
             "--exec-path /x log", "--git-dir /g log", "--git-dir=/g log", "--work-tree=/w status",
             "-p log", "--paginate log", "--namespace x log", "--bare log", "-C", "-C --x log",

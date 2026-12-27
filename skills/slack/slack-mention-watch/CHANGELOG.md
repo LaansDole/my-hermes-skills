@@ -2,6 +2,13 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:` in SKILL.md and add a matching section; the release workflow publishes it.
 
+## [2.21.2] - 2026-12-27
+
+### Fixed
+- `go build` failed in review sessions ("error obtaining VCS status"): the guard refused the
+  `git -c log.showsignature=false log` that Go runs to stamp a binary. That one setting is now
+  allowed; every other `-c` is still refused.
+
 ## [2.21.1] - 2026-12-27
 
 ### Security

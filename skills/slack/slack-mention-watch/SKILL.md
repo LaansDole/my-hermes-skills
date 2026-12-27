@@ -1,7 +1,7 @@
 ---
 name: slack-mention-watch
 description: Use when the user asks about Slack pings, mentions or what they missed, wants @mention alerts or a triaged digest while away, or asks to start/stop/open the mention dashboard (local UI server, or on a phone over Tailscale); can opt-in auto-react (:eyes: to questions, :raised_hands: to thanks) and opt-in start a background read-only review agent for PRs it is asked to review.
-version: 2.21.1
+version: 2.21.2
 author: LaansDole
 license: MIT
 metadata:
@@ -998,7 +998,8 @@ unknown, shortened and combined options.
 
 - git: status, diff, log, show, blame, grep, rev-parse, merge-base, ls-files, ls-tree, cat-file,
   `branch` (listing only), `remote` (`-v`, `get-url`) and fetch. Before the command only
-  `-C <dir>` and `--no-pager`; no `-c`, no `--config-env`.
+  `-C <dir>`, `--no-pager` and the `-c log.showsignature=false` of `go build`; no other `-c`, no
+  `--config-env`.
 - `git fetch` takes the name of a remote of the clone and refs without a destination:
   `git fetch origin pull/<n>/head`, then read `FETCH_HEAD`. No URL, no `<src>:<dst>`, no tags.
 - gh: pr view/diff/checks/list/status, issue view/list/status, repo view, run view/list, search
