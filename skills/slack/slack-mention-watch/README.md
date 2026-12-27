@@ -45,7 +45,9 @@ for each new mention while you're away. Python stdlib only.
   and the digest item gets a `review: <id> (...) -> cd <workdir> && <agent> --resume <id>` line.
   Merged/closed/approved/already-reviewed PRs and thanks/FYI mentions are skipped; 24 h dedupe,
   max 3 spawns per tick; `--dry-run` previews. Off = digest unchanged (setup interview, config
-  and skip rules in `SKILL.md`).
+  and skip rules in `SKILL.md`). `git` and `gh` go through a guard that runs only listed read-only
+  commands with listed options. It is not a sandbox: a call of `/usr/bin/git` goes around it, so
+  give the reviews a read-only GitHub token ("Write guarantee" in `SKILL.md`).
 - Dashboard: `python3 ~/.hermes/skills/slack/slack-mention-watch/scripts/dashboard.py --open`
   serves a local page (`http://127.0.0.1:8090`) with the mentions the bot received, its replies,
   run activity and review sessions, plus Pause / Resume / "Pause until" for the cron job. Each
@@ -81,6 +83,7 @@ for each new mention while you're away. Python stdlib only.
 | --- | --- | --- |
 | `watch_mentions.py` | this skill, `scripts/` | Stdlib-only Slack client. Finds new mentions, dedupes, renders output; GET to an allowlisted read method, plus `reactions.add` when auto-react is on. |
 | `review_spawn.py` | this skill, `scripts/` | Opt-in digest wrapper: runs `watch_mentions.py --digest --react`, starts a read-only review agent per new PR mention, annotates the digest. `--followup` is the dashboard's follow-up hook. No Slack calls. |
+| `review_guard.py` | this skill, `scripts/` | The guard behind the `git` and `gh` wrappers of a review session: checks the command and every option against a read-only list, then becomes the real program or refuses. |
 | `dashboard.py` | this skill, `scripts/` | Local page on `127.0.0.1:8090`: mentions, bot replies, follow-ups, run activity, review sessions; pauses and resumes the cron job through `hermes cron`; keeps "dealt with" marks and follow-ups in `~/.hermes/scripts/.slack-dashboard-triage.json` (600). Reads the Hermes databases read-only. Reads a Slack thread and its images only for a follow-up; never writes to Slack. |
 | `dashboard_ctl.py` | this skill, `scripts/` | `start` / `status` / `stop` for `dashboard.py` as a detached background server that outlives its caller (agent, quick command). Idempotent; pid/port in `~/.hermes/scripts/.slack-dashboard.json`, log in `~/.hermes/logs/slack-dashboard.log`. `remote start` / `remote status` / `remote stop` do the same for the gate. |
 | `dashboard_remote.py` | this skill, `scripts/` | The gate for phone access: listens on its own loopback port behind a foreground `tailscale serve` child, checks Host, Funnel and the Tailscale login on every request and `Origin` on every POST, refuses API calls from other sites, forwards a fixed list of routes to `dashboard.py`. State in `~/.hermes/scripts/.slack-dashboard-remote.json`, audit log in `~/.hermes/logs/slack-dashboard-remote.log` (both 600). No Slack calls. |

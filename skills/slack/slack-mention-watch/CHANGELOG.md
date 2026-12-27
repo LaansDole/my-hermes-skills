@@ -2,6 +2,37 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Bump `version:` in SKILL.md and add a matching section; the release workflow publishes it.
 
+## [2.21.1] - 2026-12-27
+
+### Security
+- The git/gh guard of the review sessions checked the command but not its options. A session could
+  still start another program, write a file, change a local branch or tag, or send a write to
+  GitHub through `gh api`. Now every option must be on the list of its command and everything else
+  is refused, including `-c`, `--config-env`, `--output`, `--upload-pack`, fetching into a local
+  branch, and `gh api` with a field or any method but GET.
+- A repository's own config or attributes could make a read-only git command start a program. The
+  guard now switches those settings off, and takes the ssh command and credential helpers from
+  your own config only.
+- A call of `/usr/bin/git` by its full path still goes around the guard. The real protection is a
+  read-only GitHub token (SKILL.md, "Write guarantee").
+- Briefs and logs of review sessions hold Slack text and were readable by other users of the
+  machine. New ones are readable by you only, and the default directory is closed to others.
+
+### Fixed
+- When a digest tick and a dashboard follow-up started agents at the same time, one of the two
+  could be missing from the session table and the Reviews tab. Both are now recorded, and a
+  session is never resumed twice at once.
+- Threads of more than 200 messages: the digest and follow-up context now hold the latest replies.
+
+### Changed
+- The guard no longer runs `git` rev-list, ls-remote, describe, shortlog, for-each-ref, show-ref,
+  range-diff, name-rev, help and `remote show`, nor `gh` repo list, repo clone, workflow, status,
+  help and code search.
+- The guard needs git 2.26 or newer. If a clone sets `core.sshCommand` in its own config, move it to
+  `~/.gitconfig`.
+- `review: failed (session table not available: ...)` is new: another run held the table for 10 s,
+  and nothing was started.
+
 ## [2.21.0] - 2026-12-27
 
 ### Added

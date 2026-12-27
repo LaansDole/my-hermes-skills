@@ -183,7 +183,7 @@
   <div class="page-head">
     <h1>Changelog</h1>
     <p class="lede">
-      46 entries across 19 skills, newest first, from each skill's <code>CHANGELOG.md</code>.
+      47 entries across 19 skills, newest first, from each skill's <code>CHANGELOG.md</code>.
       Every push that bumps a version is also published as a
       <a href="https://github.com/LaansDole/my-hermes-skills/releases" target="_blank" rel="noopener">GitHub release</a>.
     </p>
@@ -193,6 +193,11 @@
     <section class="month" aria-labelledby="m-december-2026">
       <h2 id="m-december-2026">December 2026</h2>
       <ol class="rows">
+        <li class="cl-row" id="slack-mention-watch-2.21.1">
+          <time class="r-date sc" datetime="2026-12-27">27 Dec</time>
+          <p class="cl-skill"><a href="index.html#entry-slack-mention-watch">slack-mention-watch</a><span class="sc">v2.21.1</span></p>
+          <div class="cl-changes"><p class="cl-kind">Security</p><ul><li>The git/gh guard of the review sessions checked the command but not its options. A session could still start another program, write a file, change a local branch or tag, or send a write to GitHub through <code>gh api</code>. Now every option must be on the list of its command and everything else is refused, including <code>-c</code>, <code>--config-env</code>, <code>--output</code>, <code>--upload-pack</code>, fetching into a local branch, and <code>gh api</code> with a field or any method but GET.</li><li>A repository's own config or attributes could make a read-only git command start a program. The guard now switches those settings off, and takes the ssh command and credential helpers from your own config only.</li><li>A call of <code>/usr/bin/git</code> by its full path still goes around the guard. The real protection is a read-only GitHub token (SKILL.md, "Write guarantee").</li><li>Briefs and logs of review sessions hold Slack text and were readable by other users of the machine. New ones are readable by you only, and the default directory is closed to others.</li></ul><p class="cl-kind">Fixed</p><ul><li>When a digest tick and a dashboard follow-up started agents at the same time, one of the two could be missing from the session table and the Reviews tab. Both are now recorded, and a session is never resumed twice at once.</li><li>Threads of more than 200 messages: the digest and follow-up context now hold the latest replies.</li></ul><p class="cl-kind">Changed</p><ul><li>The guard no longer runs <code>git</code> rev-list, ls-remote, describe, shortlog, for-each-ref, show-ref, range-diff, name-rev, help and <code>remote show</code>, nor <code>gh</code> repo list, repo clone, workflow, status, help and code search.</li><li>The guard needs git 2.26 or newer. If a clone sets <code>core.sshCommand</code> in its own config, move it to <code>~/.gitconfig</code>.</li><li><code>review: failed (session table not available: ...)</code> is new: another run held the table for 10 s, and nothing was started.</li></ul></div>
+        </li>
         <li class="cl-row" id="slack-mention-watch-2.21.0">
           <time class="r-date sc" datetime="2026-12-27">27 Dec</time>
           <p class="cl-skill"><a href="index.html#entry-slack-mention-watch">slack-mention-watch</a><span class="sc">v2.21.0</span></p>

@@ -1,7 +1,7 @@
 ---
 name: slack-mention-watch
 description: Use when the user asks about Slack pings, mentions or what they missed, wants @mention alerts or a triaged digest while away, or asks to start/stop/open the mention dashboard (local UI server, or on a phone over Tailscale); can opt-in auto-react (:eyes: to questions, :raised_hands: to thanks) and opt-in start a background read-only review agent for PRs it is asked to review.
-version: 2.21.0
+version: 2.21.1
 author: LaansDole
 license: MIT
 metadata:
@@ -402,6 +402,20 @@ Custom agents have no session id: once the dedupe lets a target through, it gets
 Entries without a run for 30 days are pruned. A pre-2.7 state file (`{target: {session, at}}`)
 is migrated on the next save; those entries dedupe but are never resumed (agent unknown).
 
+The cron tick and the dashboard's follow-up may run at the same time. Each change locks
+`<SLACK_REVIEW_STATE>.lock`, reads the table again and writes only its own entries, so no started
+session gets lost. The lock is never held while an agent starts. If another process holds it for
+10 s:
+
+- before a start: nothing starts, `review: failed (session table not available: ...; nothing was
+  started)`;
+- after a start: the entry is saved without the lock and stderr has a warning.
+
+If the save itself fails, stderr (or the answer of the follow-up hook) names the started session.
+A session is never resumed by two processes. Two NEW sessions for one PR are still possible when a
+tick and a follow-up start within the same few seconds, before either has a session id; both are
+then in the table, the review under the PR and the follow-up under `followup:<session id>`.
+
 `python3 scripts/review_spawn.py --sessions` prints the table, newest run first (read only: no
 watcher run, no Slack call; add `--json` for the dashboard's sessions hook answer, see
 "Dashboard"):
@@ -425,7 +439,8 @@ omp/claude agent, that session is resumed instead; if its pid is still alive the
 `busy <id>` and nothing starts. Custom agents never resume. The run is recorded in the session
 table under the first PR/ticket found in the block, or under `followup:<last 10 chars of the
 key>` when the block names none or that target already has another session, so `--sessions` and
-the Reviews tab list it. No watcher run, no Slack call.
+the Reviews tab list it. If the table cannot be saved after the start, `message` says so next to
+the session id. No watcher run, no Slack call.
 
 ### Setup interview (ask, don't assume)
 
@@ -493,7 +508,9 @@ that directory instead of starting a fresh one.
 
 Each run is detached (own session, stdin closed), started in the workdir. The brief, stdout and
 stderr go to `SLACK_REVIEW_DIR` as `<time>-<targets>.md` / `.jsonl` (custom: `.log`) / `.err`
-(follow-ups: `<time>-<targets>-followup.*`). The brief holds the Slack block verbatim, the
+(follow-ups: `<time>-<targets>-followup.*`). They hold Slack text: new ones are readable by your
+user only (0600), and the default directory is 0700. A directory you set yourself keeps its mode if
+it exists. Files written before 2.21.1 keep theirs. The brief holds the Slack block verbatim, the
 targets, read-only rules (gh pr view/diff/checks, git fetch + show/diff/log; never edit, commit,
 checkout, push, comment, approve or post anywhere) and asks for P0/P1 findings only (severity,
 file:line, problem, impact, fix), else "No P0/P1 findings"; a follow-up asks for new P0/P1
@@ -545,9 +562,9 @@ the raw digest; the exit code is always `watch_mentions.py`'s.
 | `SLACK_REVIEW_MAX_SPAWNS` | `3` runs (new + resumed) per tick |
 | `SLACK_REVIEW_TICKET_RE` | unset -> PRs only; regex for ticket keys |
 | `SLACK_REVIEW_INSTRUCTIONS` | unset; text file appended to the brief |
-| `SLACK_REVIEW_STATE` | `~/.hermes/scripts/.slack-review-spawn.json` (chmod 600); the session table |
+| `SLACK_REVIEW_STATE` | `~/.hermes/scripts/.slack-review-spawn.json` (chmod 600); the session table. An empty `<name>.lock` lies next to it |
 | `SLACK_REVIEW_DAYS` | `7`; tickets and PRs with unknown head are not re-reviewed sooner |
-| `SLACK_REVIEW_DIR` | `~/.hermes/cache/slack-review-spawns` (briefs + logs) |
+| `SLACK_REVIEW_DIR` | `~/.hermes/cache/slack-review-spawns` (briefs + logs; files 0600, the default directory 0700) |
 | `SLACK_REVIEW_ID_TIMEOUT` | `30` s to wait for the session id |
 | `SLACK_REVIEW_GH` | `gh` on PATH, else `/opt/homebrew/bin/gh`, else `/usr/local/bin/gh` |
 | `SLACK_REVIEW_GH_LOGIN` | `gh api user --jq .login` |
@@ -974,23 +991,39 @@ thread text to `api.typesafe.ai`. It writes nothing to Slack and changes no outp
 
 `review_spawn.py` makes no Slack calls; its own network use is `gh pr view` / `gh api user`, the
 optional Jira GET and the optional Jev POST. Every agent (omp, claude, custom) runs with `PATH`
-starting with a guard dir (`SLACK_REVIEW_GUARD_DIR`) whose `git` and `gh` wrappers exec the real
-binaries only for read-only commands and refuse everything else, aliases included. git: status,
-diff, log, show, fetch, rev-parse, rev-list, merge-base, ls-files, ls-tree, ls-remote, cat-file,
-blame, grep, describe, shortlog, for-each-ref, show-ref, range-diff, name-rev, `branch` listing
-flags (`-a`, `-r`, `--list`, `-v`, `--show-current`) and `remote` (`-v`, `show`, `get-url`), also
-after `-C <dir>` / `-c k=v`. gh: pr view/diff/checks/list/status, issue view/list/status, repo
-view/list/clone, run and workflow view/list, search, status, and `gh api` without a non-GET
-method or a field/input flag. The child also gets
-`GIT_TERMINAL_PROMPT=0` and `PI_BASH_NO_LOGIN=1` (omp's login shell would otherwise let macOS
-`path_helper` put `/usr/bin` ahead of the guard). If the wrappers cannot be written nothing is
-started (`review: failed (cannot write the git/gh guard: ...)`). `claude` is also held to the
-read-only tool allowlist above. The wrappers check argv, they are not a sandbox (an absolute
-`/usr/bin/git`, `git -c core.pager=<cmd> log` or `git fetch` into a local branch pass) and
-agents may still write scratch files such as `/tmp`; for a hard guarantee give the agent's gh
-a read-only token.
-`SLACK_REVIEW_GUARD=0` removes the wrappers (not recommended).
-Covered by `tests/test_review_spawn.py`.
+starting with a guard dir (`SLACK_REVIEW_GUARD_DIR`) whose `git` and `gh` wrappers call
+`scripts/review_guard.py`. It runs the real program only for the commands below, and each command
+only with the options on its list. Anything else is refused: other commands, aliases, extensions,
+unknown, shortened and combined options.
+
+- git: status, diff, log, show, blame, grep, rev-parse, merge-base, ls-files, ls-tree, cat-file,
+  `branch` (listing only), `remote` (`-v`, `get-url`) and fetch. Before the command only
+  `-C <dir>` and `--no-pager`; no `-c`, no `--config-env`.
+- `git fetch` takes the name of a remote of the clone and refs without a destination:
+  `git fetch origin pull/<n>/head`, then read `FETCH_HEAD`. No URL, no `<src>:<dst>`, no tags.
+- gh: pr view/diff/checks/list/status, issue view/list/status, repo view, run view/list, search
+  prs/issues, and `gh api` for one GET of a REST path (no field, input or host option, no
+  GraphQL). No `--web`.
+
+git also runs without the commands that a repository's own config or attributes can name (hooks,
+pager, fsmonitor, external diff, textconv, filters, gpg) and only over https and ssh. An ssh
+command or credential helper is taken from your own config (`~/.gitconfig`), not from the
+repository's: move `core.sshCommand` there if a clone needs one. git and gh get a short list of
+environment variables, with `HOME` and `PATH` as they were at the launch. The guard needs git 2.26
+or newer.
+
+The child also gets `GIT_TERMINAL_PROMPT=0` and `PI_BASH_NO_LOGIN=1` (omp's login shell would
+otherwise let macOS `path_helper` put `/usr/bin` ahead of the guard). If the wrappers cannot be
+written nothing is started (`review: failed (cannot write the git/gh guard: ...)`). `claude` is
+also held to the read-only tool allowlist above. That list only looks at how a command starts, so
+it relies on the guard for the options.
+
+The guard checks arguments; it is not a sandbox. A program called by its full path
+(`/usr/bin/git`), a changed `PATH` and everything else the agent's shell can do go around it, and
+agents may write scratch files such as `/tmp`. The real protection is the token: log gh in with a
+read-only GitHub token for the user that runs the reviews, so that GitHub itself refuses writes.
+`SLACK_REVIEW_GUARD=0` removes the wrappers (not recommended); the options they refuse are then
+open to `claude` too. Covered by `tests/test_review_spawn.py`.
 
 `dashboard.py` never writes to Slack. Its own Slack calls are read-only and happen only when you
 send a follow-up with "Include Slack thread and images" ticked: `conversations.replies` and
@@ -1080,7 +1113,9 @@ Settings come from the process env, then `~/.hermes/.env` directly.
 | Stderr `rate limited` / `network error` | 429 after one retry, or offline | Tick skipped, state not advanced; next tick catches up. |
 | A review continued the user's own latest omp session | omp `autoResume` on: `omp -p` resumes the last session in that directory | `review_spawn.py` passes `--config <SLACK_REVIEW_DIR>/omp-noresume.yml` (`autoResume: false`) and rewrites it on every spawn; check the dir is writable and the omp version honours `--config`. |
 | Claude review log shows permission denials | Headless claude only runs the allowlisted read-only tools (no `gh api`); `--permission-mode default` denies the rest | Expected for writes and other commands; the brief only needs `gh pr view/diff/checks` and git reads. |
-| `slack-review guard: 'git ...' is blocked` / `'gh ...' is blocked` in a review log | The command is not on the guard's read-only allowlist (see "Write guarantee") | Expected for writes; reviews are read-only. |
+| `slack-review guard: 'git ...' is blocked` / `'gh ...' is blocked` in a review log | The command or one of its options is not on the guard's read-only list; the brackets say which (see "Write guarantee") | Expected for writes; reviews are read-only. `its config cannot be read`: update git to 2.26 or newer, or check the clone with `git config --list`. |
+| `git fetch` in a review log fails with `Permission denied (publickey)`, but works in your terminal | The clone's own config sets `core.sshCommand`; the guard ignores it there | Set it in `~/.gitconfig` (`includeIf` works) or in `~/.ssh/config`. |
+| `review: failed (session table not available: ...)` | Another run held the session table for 10 s, or its directory is not writable | Nothing was started for this mention. Start it with "Send to agent" in the dashboard, or ping again. |
 | Merged/approved PRs still get reviewed, or `review: failed (cannot start omp: ...)` | Cron runs with a minimal PATH, so `gh` or the agent is not found (checks fail open), or gh is not logged in for the gateway user | Set `SLACK_REVIEW_GH` to the full gh path; put the agent on the gateway's PATH or in `~/.local/bin`; run `gh auth status` as the gateway user. |
 | `review: failed (no session id within timeout ...)` | Agent slow to start (login prompt, update check) | Read the log path in the line; raise `SLACK_REVIEW_ID_TIMEOUT`. The agent is left running. |
 | `[slack-review] error: ValueError: ...` on stderr, digest without `review:` lines | `SLACK_REVIEW_AGENT` not omp/claude/custom, or `SLACK_REVIEW_WORKDIR` / `SLACK_REVIEW_CMD` missing | Fix `~/.hermes/.env`. |
