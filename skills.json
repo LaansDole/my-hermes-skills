@@ -388,6 +388,14 @@
   ],
   "reports": [
     {
+      "date": "2026-12-30",
+      "title": "Does telling an agent \"take your time\" or giving it a deadline work? A/B test and evidence review",
+      "slug": "2026-12-30-take-your-time-and-deadline-prompting",
+      "path": "reports/2026-12/2026-12-30-take-your-time-and-deadline-prompting.md",
+      "url": "https://laansdole.github.io/my-hermes-skills/reports/2026-12/2026-12-30-take-your-time-and-deadline-prompting.html",
+      "summary": "Use a deadline to make a run shorter, not better, and don't expect \"take your time\" to improve answers: it mostly made both models write more. For quality, raise the effort level and give the agent a check it can run."
+    },
+    {
       "date": "2026-12-27",
       "title": "slack-mention-watch: how is it built, and where does its complexity sit?",
       "slug": "2026-12-27-slack-mention-watch-system-design",
